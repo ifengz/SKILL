@@ -1,0 +1,126 @@
+# 上游开源源仓清单（供 `manualctl.py check-upstream` 只读检查更新，不自动修改本地文件）
+schema_version: 1
+
+sources:
+  # 1. 核心工具链（本机已安装或可直接安装）
+  - name: typst
+    category: layout
+    role: 核心 A4 排版与 PDF 编译引擎
+    status: core
+    github: typst/typst
+    local_cmd: typst
+    upgrade_focus: 检查网格/字体/SVG 渲染变更，升级后必须跑单产品 diff.png
+
+  - name: vtracer
+    category: vector
+    role: 黑白线稿 PNG/JPG 转平滑矢量 SVG 主引擎
+    status: optional_accelerator
+    github: visioncortex/vtracer
+    pypi: vtracer
+    upgrade_focus: 检查 B&W spline 拟合精度与 CLI 参数兼容性
+
+  - name: rembg
+    category: vector
+    role: 杂乱实拍图自动去背景预处理（--remove-bg）
+    status: optional_accelerator
+    github: danielgatis/rembg
+    pypi: rembg
+    upgrade_focus: 检查默认抠图模型精度与 Python 版本兼容
+
+  - name: pypdf
+    category: qa
+    role: PDF 页数、A4 尺寸、字体、防漏字与矢量门禁校验
+    status: core
+    github: py-pdf/pypdf
+    pypi: pypdf
+    upgrade_focus: 检查 visitor_text 坐标提取 API 兼容性
+
+  - name: pypdfium2
+    category: qa
+    role: PDF 渲染 preview.png（配合 diff.png 回归对比）
+    status: core
+    github: pypdfium2-team/pypdfium2
+    pypi: pypdfium2
+    upgrade_focus: 检查 PdfDocument.render() 渲染清晰度
+
+  - name: pillow
+    category: qa
+    role: 图像裁白边、二值化与 diff.png 差异标红图生成
+    status: core
+    pypi: pillow
+    upgrade_focus: 常规安全与图像处理性能更新
+
+  - name: numpy
+    category: qa
+    role: 像素级差异占比计算与兜底矢量化
+    status: core
+    pypi: numpy
+    upgrade_focus: 常规性能与兼容性更新
+
+  - name: pyyaml
+    category: core
+    role: manual.yaml 结构化数据解析
+    status: core
+    pypi: pyyaml
+    upgrade_focus: 常规安全更新
+
+  # 2. 文字校对与矢量清理可选加速器（按需安装）
+  - name: harper
+    category: copywriting
+    role: 离线英文语法检查器（Rust，支持原生 Typst 语法，毫秒级）
+    status: optional_accelerator
+    github: Automattic/harper
+    local_cmd: harper-ls
+    upgrade_focus: 适合写英文说明书时零隐私泄露检查语法错误
+
+  - name: vale
+    category: copywriting
+    role: 术语一致性与风格规范检查器（可自定义词表，如统一 Hex key）
+    status: optional_accelerator
+    github: vale-cli/vale
+    local_cmd: vale
+    upgrade_focus: 适合多运营协作时强制统一零件/五金英文术语
+
+  - name: scour
+    category: vector
+    role: Python SVG 清理瘦身器（去编辑器冗余元数据、规范 viewBox）
+    status: optional_accelerator
+    github: scour-project/scour
+    pypi: scour
+    upgrade_focus: 适合工厂/设计师给的脏 SVG 入库前一键清理
+
+  # 3. 已吸收设计思路的参考源仓（零外部运行时依赖，仅追踪新理念）
+  - name: asd-ste100
+    category: copywriting
+    role: 简化技术英语标准（面向非母语读者的短句、主动语态、一词一义）
+    status: pattern_absorbed
+    github: nuelcyoung/asd-ste100
+    upgrade_focus: 已内化短句长度检查与英文步骤写法规范到 validate_manual.py 与 SKILL.md
+
+  - name: cetz
+    category: layout
+    role: Typst 原生矢量绘图库（引出线、尺寸标注、局部放大圈）
+    status: watchlist
+    github: cetz-package/cetz
+    upgrade_focus: 后续如需在 Typst 内画复杂尺寸标注或动态引出线时可引入
+
+  - name: typst-gentle-clues
+    category: layout
+    role: Typst 警示/提示框组件（多语言标题自动联动）
+    status: pattern_absorbed
+    github: jomaway/typst-gentle-clues
+    upgrade_focus: 已吸收其多语言警示条思路到 assembly.typ
+
+  - name: linguify
+    category: layout
+    role: Typst 多语言词典方案
+    status: pattern_absorbed
+    github: typst-community/linguify
+    upgrade_focus: 已在 assembly.typ 内置轻量 en/zh/de/fr/es 词典
+
+  - name: textlint-preset-ja
+    category: copywriting
+    role: 日文技术文档规范预设（含零宽字符/控制符清洗规则）
+    status: pattern_absorbed
+    github: textlint-ja/textlint-rule-preset-ja-technical-writing
+    upgrade_focus: 已吸收不可见控制字符检测；后续做亚马逊日本站时可直接启用全套规则

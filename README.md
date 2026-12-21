@@ -18,6 +18,7 @@
 | [`autocheck`](./autocheck/) | 定时跑 E2E / verify / browser / API / data 检查，确认流程是否真实可用。 | heartbeat 检查 prompt、检查矩阵、证据规则、记录路径、通知规则。 | 每项有真实证据、`PASS/FAIL/BLOCKED`、`DONT_NOTIFY/NOTIFY`，不默认修业务 bug。 |
 | [`autodebug`](./autodebug/) | 定时读取当前红灯/bug 账本，复现、定位根因、最小修复、验证和复查。 | heartbeat 修复 prompt、当前红灯规则、根因合同、验证 gate、closeout 记录。 | 先复现再修、先根因再改、最小修复、`FIXED/STILL_FAILING/BLOCKED/FORBIDDEN`。 |
 | [`requesting-code-review`](./requesting-code-review/) | 完成任务、重大功能或合并前，派发独立代码评审子 agent。 | 问题、可选精简、证据与覆盖、变更质量、范围内结论。 | 真实任务基线、累计 diff、只读 reviewer、因果与范围检查、验证缺口和授权边界。 |
+| [`manual-design`](./manual-design/) | 产品安装说明书（A4 单页、黑白线稿、五金配件对账），从素材到成品 PDF。 | `manual.yaml` 排版源、矢量线稿、A4 成品 PDF + preview/diff 校验结果。 | 环境自检、五金三数对账、纯矢量检查、校验与改版 diff 门禁。 |
 
 ## 安装方式
 
