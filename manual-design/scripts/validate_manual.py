@@ -34,7 +34,7 @@ BLOCKED_README_PATTERNS = (
 # Invisible zero-width spaces & stray control chars (inspired by textlint technical-writing preset)
 INVISIBLE_CHAR_RE = re.compile(r"[\u200b-\u200d\ufeff\x00-\x08\x0b\x0c\x0e-\x1f]")
 EN_WORD_RE = re.compile(r"[A-Za-z0-9]+(?:['’-][A-Za-z0-9]+)*")
-STE_MAX_WORDS_PER_ACTION = 22
+EN_SENTENCE_TARGET = 12
 
 
 @dataclass
@@ -280,17 +280,14 @@ def _check_copy_hygiene(raw: dict[str, Any], kind: str, language: str, issues: l
                 for aidx, action in enumerate(actions):
                     if not isinstance(action, str):
                         continue
-                    words = EN_WORD_RE.findall(action)
-                    if len(words) > STE_MAX_WORDS_PER_ACTION:
-                        issues.append(
-                            Issue(
-                                "WARN",
-                                "COPY_STE_WORDY_STEP",
-                                f"steps[{idx}].actions[{aidx}]",
-                                f"English step action has {len(words)} words (recommended <= {STE_MAX_WORDS_PER_ACTION} "
-                                "per ASD-STE100 for non-native readers & single-page A4 fit).",
-                            )
-                        )
+                    sentences = re.split(r"[.!?]+\s+", action)
+                    longest = max(len(EN_WORD_RE.findall(sentence)) for sentence in sentences)
+                    if longest > EN_SENTENCE_TARGET:
+                        issues.append(Issue(
+                            "WARN", "COPY_STE_WORDY_STEP", f"steps[{idx}].actions[{aidx}]",
+                            f"Longest sentence has {longest} words. Aim for {EN_SENTENCE_TARGET} words "
+                            "or fewer where practical. Keep part IDs, quantities and directions.",
+                        ))
 
 
 def _validate_book(raw: dict[str, Any], product_dir: Path, issues: list[Issue]) -> None:

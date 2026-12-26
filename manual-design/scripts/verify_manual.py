@@ -89,18 +89,6 @@ def _find_preview(rev_dir: Path) -> Path | None:
     return None
 
 
-def _read_manual_lang(product_dir: Path) -> str | None:
-    mpath = product_dir / "manual.yaml"
-    if not mpath.is_file():
-        return None
-    try:
-        data = yaml.safe_load(mpath.read_text(encoding="utf-8")) or {}
-        lang = (data.get("document") or {}).get("language")
-        return str(lang) if lang else None
-    except Exception:
-        return None
-
-
 def _inspect_pdf(
     pdf_path: Path,
     expect_a4: bool = True,
@@ -179,15 +167,10 @@ def _inspect_pdf(
     }
 
 
-def _reconcile_hardware(product_dir: Path, rev_dir: Path) -> tuple[list[dict[str, Any]], str]:
-    manual_yaml = product_dir / "manual.yaml"
+def _reconcile_hardware(data: dict[str, Any] | None, rev_dir: Path) -> tuple[list[dict[str, Any]], str]:
     items: list[dict[str, Any]] = []
 
-    if manual_yaml.is_file():
-        try:
-            data = yaml.safe_load(manual_yaml.read_text(encoding="utf-8")) or {}
-        except Exception:
-            data = {}
+    if data is not None:
         hw_list = data.get("hardware")
         if isinstance(hw_list, list):
             for hw in hw_list:
@@ -340,8 +323,28 @@ def verify_revision(
             "hardware_status": "not_applicable",
         }
 
-    lang = _read_manual_lang(product_dir)
-    forbid_cjk = bool(lang and lang.lower().startswith("en"))
+    # Keep revision checks tied to that edition when a source snapshot exists.
+    manual = rev_dir / "source" / "manual.yaml"
+    if not manual.is_file():
+        manual = product_dir / "manual.yaml"
+    data = None
+    lang = None
+    if manual.is_file():
+        try:
+            data = yaml.safe_load(manual.read_text(encoding="utf-8"))
+            if not isinstance(data, dict) or not isinstance(data.get("document", {}), dict):
+                raise ValueError("expected a mapping for the manual and document")
+        except (OSError, ValueError, yaml.YAMLError) as exc:
+            return {
+                "schema_version": 1, "product": product_dir.name, "revision": rev_dir.name,
+                "result": "fail", "reasons": [f"Cannot read {manual}: {exc}"], "pdf": None,
+                "preview": preview_path.name if preview_path else None,
+                "hardware_reconciliation": [], "hardware_status": "incomplete",
+            }
+        lang = data.get("document", {}).get("language")
+        if expected_pages is None and (data.get("kind") == "assembly" or ("kind" not in data and "steps" in data)):
+            expected_pages = 1
+    forbid_cjk = bool(lang and str(lang).lower().startswith("en"))
 
     pdf_info = _inspect_pdf(
         pdf_path,
@@ -350,7 +353,7 @@ def verify_revision(
         require_vector=require_vector,
         forbid_cjk=forbid_cjk,
     )
-    hw_items, hw_status = _reconcile_hardware(product_dir, rev_dir)
+    hw_items, hw_status = _reconcile_hardware(data, rev_dir)
 
     hard_fail = False
     incomplete = False

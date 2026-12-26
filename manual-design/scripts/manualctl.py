@@ -2,8 +2,12 @@
 """Self-contained CLI entrypoint bundled inside the manual-design Skill.
 
 Subcommands:
+  intake  <materials> --out <new-directory>         Index the original product evidence
+  studio  <review-folder> [--product <product-dir>] Review and edit locally in the browser
   doctor                                            Check local environment (Python, Typst, vtracer, rembg, libs)
   init    <dir-name> --model <SKU> --title <TITLE>  Create standalone product folder (with _lib/ Typst templates)
+  plan    <product-dir>                             Estimate page capacity before creating artwork
+  compose <product-dir> --out <new-review-folder>   Compare rendered formats with all illustrations
   trace   <input.png> [output.svg] [--remove-bg]    Convert B&W line-art PNG/JPG to vector SVG
   release <product-dir> [--require-vector]          Full publish pipeline: validate -> typst -> preview -> snapshot -> diff -> verify
   check   <product-dir> [--rev rN] [--diff]         Validate manual.yaml + verify PDF/preview (+ diff.png)
@@ -19,6 +23,7 @@ import re
 import shutil
 import subprocess
 import sys
+import tempfile
 import urllib.error
 import urllib.request
 from datetime import datetime
@@ -48,7 +53,6 @@ document:
   revision: "r1"
   status: "draft"
   status_note: "Initial draft — confirm factory packed hardware quantities before setting status to approved."
-  subtitle: "Assembly Instructions"
   notice: "IMPORTANT: Keep screws loose until all parts align, then tighten fully."
 parts:
   - {{id: A, name: "Side frame", qty: 2, category: part}}
@@ -68,56 +72,12 @@ footer: "Keep these instructions for reference. Check that all fixings remain ti
 """
 
 MANUAL_TYP_TEMPLATE = """#import "_lib/assembly.typ": *
+#import "_lib/sheet.typ": guide-page
 
 #let m = yaml("manual.yaml")
-#let lang = m.document.at("language", default: "en")
+#let lang = m.document.language
 #show: apply-a4-defaults.with(title: m.document.title, model: m.document.model, lang: lang)
-
-#doc-header(
-  m.document.title,
-  model: m.document.model,
-  subtitle: m.document.at("subtitle", default: none),
-  notice: m.document.at("notice", default: none),
-  status-banner: if m.document.status != "approved" {
-    upper(m.document.status) + " · " + tr(lang, "do_not_print")
-  } else { none },
-)
-#v(1.4mm)
-#grid(
-  columns: (1fr,) * calc.min(m.parts.len(), 6),
-  gutter: 0.8mm,
-  ..m.parts.map(p => part-cell(p.id, p.name, p.qty, "assets/part-" + p.id + ".svg")),
-)
-#if m.at("hardware", default: ()).len() > 0 {
-  v(1mm)
-  grid(
-    columns: (1fr,) * calc.min(m.hardware.len(), 4),
-    gutter: 0.8mm,
-    ..m.hardware.map(h => hardware-strip-cell(
-      h.id,
-      h.name,
-      if h.at("packed", default: none) != none { h.packed } else { h.at("installed", default: none) },
-      spec: h.at("spec", default: none),
-    )),
-  )
-}
-#v(1.4mm)
-#grid(
-  columns: (1fr, 1fr),
-  gutter: 1.6mm,
-  ..m.steps.enumerate().map(((i, s)) => step-card(
-    i + 1,
-    s.title,
-    usage: format-usage(
-      parts-map: s.at("parts", default: none),
-      hw-map: s.at("hardware", default: none),
-    ),
-    graphic: image("assets/step-" + str(i + 1) + ".svg", width: 100%, height: 44mm, fit: "contain"),
-    actions: s.actions,
-    warning: s.at("warning", default: none),
-  )),
-)
-#manual-footer(m.at("footer", default: ""))
+#guide-page(m, tr(lang, "assembly"), mode: "auto", overview: none)
 """
 
 
@@ -206,7 +166,7 @@ def cmd_init(args: argparse.Namespace) -> int:
     lib_src = SKILL_DIR / "assets" / "lib"
     lib_dst = prod_dir / "_lib"
     lib_dst.mkdir(parents=True, exist_ok=True)
-    for fname in ("tokens.typ", "assembly.typ"):
+    for fname in ("tokens.typ", "assembly.typ", "sheet.typ"):
         shutil.copy2(lib_src / fname, lib_dst / fname)
 
     prod_id = args.id or _slugify(args.model)
@@ -224,6 +184,190 @@ def cmd_init(args: argparse.Namespace) -> int:
     )
     print(f"Initialized standalone product scaffold: {prod_dir}")
     return 0
+
+
+def _format_dimensions(candidate: dict, pocket: list[int] | None) -> None:
+    """Plan a reader's spread or a flat strip, never a press sheet."""
+    width, height = candidate["closed_mm"]
+    steps = candidate["steps"]
+    if candidate["kind"] == "accordion" or len(steps) == 1:
+        # One cover/checklist panel followed by one panel per step.
+        panels = max(2, (len(steps) + 2) // 2)
+        candidate.update(panels=panels, folds=panels - 1, faces=2 * panels,
+                         open_mm=[panels * width, height], turn_after=panels - 1,
+                         fold_marks_mm=[width * i for i in range(1, panels)],
+                         layers=panels)
+        if panels == 2:
+            candidate["kind"] = "half_fold"
+            candidate["turn_after"] = 2 if len(steps) == 3 else None
+    else:
+        # Cover, inventory, one page per step, back cover. Include all four covers.
+        required = len(steps) + 3
+        pages = ((required + 3) // 4) * 4
+        candidate.update(pages=pages, sheets=pages // 4, layers=pages // 2,
+                         open_mm=[2 * width, height], centre=[pages // 2, pages // 2 + 1],
+                         step_pages=[s["number"] + 2 for s in steps])
+    candidate["tight_steps"] = [s["number"] for s in steps if not s["fits"]]
+    candidate["within_pocket_xy"] = None if pocket is None else all(
+        side <= limit for side, limit in zip(sorted([width, height]), sorted(pocket))
+    )
+
+
+def cmd_plan(args: argparse.Namespace) -> int:
+    """Compare layouts from the proposed steps without writing product or release files."""
+    source = Path(args.target) / "manual.yaml"
+    validation = validate_manual.validate_manual(source, check_output=False)
+    if validation["errors"] or validation["kind"] != "assembly":
+        print("Planning requires an assembly draft with a valid manual.yaml.", file=sys.stderr)
+        for issue in validation["issues"]:
+            if issue["severity"] == "ERROR":
+                print(f"{issue['path']}: {issue['message']}", file=sys.stderr)
+        return 2
+    data = yaml.safe_load(source.read_text(encoding="utf-8"))
+    steps = data["steps"]
+    count = len(steps)
+    if args.pocket_mm and min(args.pocket_mm) <= 0:
+        print("--pocket-mm needs two positive dimensions in mm.", file=sys.stderr)
+        return 2
+    if args.focus is not None and not 1 <= args.focus <= count:
+        print("--focus must identify an existing step.", file=sys.stderr)
+        return 2
+    if args.break_after is not None and not 1 <= args.break_after < count:
+        print("--break-after must leave steps on both sides.", file=sys.stderr)
+        return 2
+    if any(not isinstance(s.get("actions"), list) or not s["actions"]
+           or any(not isinstance(a, str) or not a.strip() for a in s["actions"]) for s in steps):
+        print("Each step needs a non-empty actions list. Map legacy text before planning.", file=sys.stderr)
+        return 2
+    typst = _find_typst()
+    if not typst:
+        print("Typst is required for layout measurement.", file=sys.stderr)
+        return 2
+
+    # Use the shipped typesetting rules even before the illustrations exist.
+    with tempfile.TemporaryDirectory() as tmp:
+        work = Path(tmp)
+        shutil.copytree(SKILL_DIR / "assets" / "lib", work / "lib")
+        shutil.copyfile(source, work / "manual.yaml")
+        (work / "plan.typ").write_text(
+            '''#import "lib/assembly.typ": apply-a4-defaults
+#import "lib/sheet.typ": plan-sheet
+#let m = yaml("manual.yaml")
+#show: apply-a4-defaults.with(lang: m.document.at("language", default: "en"))
+#plan-sheet(m, sys.inputs.mode, sys.inputs.overview == "yes",
+  if "focus" in sys.inputs { int(sys.inputs.focus) },
+  if "split" in sys.inputs { int(sys.inputs.split) })
+''', encoding="utf-8")
+        command = [typst, "query", "--one", "--field", "value", "--input", f"mode={args.mode}",
+                   "--input", "overview=" + ("yes" if args.overview else "no")]
+        if args.compact or args.pocket_mm:
+            command.extend(["--input", "compact=yes"])
+        for key, value in (("focus", args.focus), ("split", args.break_after)):
+            if value is not None:
+                command.extend(["--input", f"{key}={value}"])
+        run = subprocess.run(command + ["plan.typ", "metadata"], cwd=work, text=True, capture_output=True)
+    if run.returncode:
+        print(run.stderr, file=sys.stderr)
+        return 1
+
+    report = json.loads(run.stdout)
+    report["pocket_mm"] = args.pocket_mm
+    for candidate in report["formats"]:
+        _format_dimensions(candidate, args.pocket_mm)
+    report.update(model=data["document"]["model"], status=validation["status"],
+                  overview=args.overview, focus=args.focus, warnings=validation["issues"],
+                  steps=[{"number": i, "title": s["title"], "actions": len(s["actions"]),
+                          "warning": s.get("warning"), "evidence": s.get("evidence")}
+                         for i, s in enumerate(steps, 1)])
+    if args.json:
+        print(json.dumps(report, ensure_ascii=False, indent=2))
+    else:
+        print(f"{report['model']} · {count} 步 · {report['mode']} · 按标准模板预估，未检查实图")
+        for step in report["steps"]:
+            print(f"{step['number']}. {step['title']} · {step['actions']} 条操作 · {step['evidence'] or '待补来源'}")
+        labels = {"single": "A4 单面", "focus": f"单面加宽第 {args.focus} 步", "duplex": "原 A4 双面容量对照（非选型建议）"}
+        for option in report["options"]:
+            print(labels[option["name"]])
+            for page in option["pages"]:
+                result = "容量足够" if page["fits"] else "需重排"
+                if not page["count_ok"]:
+                    result += "，超过单面装配步数限制"
+                if page["short_mm"]:
+                    result += f"，缺 {page['short_mm']} mm，先看第 {page['largest_step']} 步"
+                print(f"  第 {page['first']}–{page['last']} 步 · {result}")
+        if report["formats"]:
+            print("小包装打样候选 · 单步图文试算，另核清单、折位、厚度和实物装盒")
+        for candidate in report["formats"]:
+            w, h = candidate["closed_mm"]
+            spread = candidate["open_mm"][0]
+            if candidate["kind"] == "saddle":
+                label = f"骑马订 {candidate['pages']} 页，{candidate['sheets']} 张套折"
+            elif candidate["kind"] == "half_fold":
+                label = "对折 4 面，内侧连续阅读"
+                if candidate["turn_after"]:
+                    label += "，第 2 步后翻至封底"
+            else:
+                label = f"风琴折 {candidate['faces']} 面，{candidate['folds']} 道折，第 {candidate['turn_after']} 步后翻面"
+            size = {True: "平面尺寸可放", False: "超过净尺寸", None: "包装尺寸待核"}
+            tight = candidate["tight_steps"]
+            note = f"需重排步骤 {tight}" if tight else "单步文字可容纳"
+            print(f"  {label} · 合起 {w}×{h}，展开 {spread}×{h} mm · {size[candidate['within_pocket_xy']]} · {note}")
+        for issue in report["warnings"]:
+            print(f"{issue['path']}: {issue['message']}")
+    return 0
+
+
+def cmd_studio(args: argparse.Namespace) -> int:
+    from studio import serve
+
+    typst = _find_typst()
+    if not typst:
+        print("Typst is required to save edits", file=sys.stderr)
+        return 2
+    try:
+        serve(args.target, typst, args.port, product=args.product)
+    except (ValueError, OSError, yaml.YAMLError) as exc:
+        print(f"Cannot open review: {exc}", file=sys.stderr)
+        return 2
+    return 0
+
+
+def cmd_intake(args: argparse.Namespace) -> int:
+    from intake import collect
+
+    try:
+        result = collect(args.target, args.out)
+    except (ValueError, OSError) as exc:
+        print(f"Cannot index sources: {exc}", file=sys.stderr)
+        return 2
+    for item in result["sources"]:
+        print(item["id"], item["kind"], item["status"], item["path"], item.get("reason", ""))
+    print(f"{len(result['sources'])} sources, {len(result['contact_sheets'])} contact sheets")
+    return int(any(item["status"] == "error" for item in result["sources"]))
+
+
+def cmd_compose(args: argparse.Namespace) -> int:
+    from compose import compose
+
+    typst = _find_typst()
+    if not typst:
+        print("Typst is required to render proofs.", file=sys.stderr)
+        return 2
+    try:
+        report = compose(args.target, args.out, typst, mode=args.mode, focus=args.focus,
+                         pocket=args.pocket_mm, formats=args.formats)
+    except (ValueError, OSError, yaml.YAMLError) as error:
+        print(f"Cannot compose: {error}", file=sys.stderr)
+        return 2
+    for item in report['candidates']:
+        print(item['key'], item['result'], item.get('reason') or item.get('file'))
+    for issue in report['issues']:
+        if issue['code'] == 'SOURCE_REVIEW':
+            print(f"Source pending review: {issue['path']} {issue['message']}", file=sys.stderr)
+    if report['recommended']:
+        print(f"Recommended proof: {report['recommended']} | physical packaging not verified")
+        return 0
+    return 1
 
 
 def cmd_trace(args: argparse.Namespace) -> int:
@@ -332,6 +476,7 @@ def cmd_release(args: argparse.Namespace) -> int:
     report = verify_manual.verify_revision(
         prod_dir,
         rev=next_rev,
+        expected_pages=1 if val["kind"] == "assembly" else None,
         expect_a4=not args.allow_non_a4,
         require_vector=args.require_vector,
     )
@@ -523,6 +668,38 @@ def main(argv: list[str] | None = None) -> int:
     p_init.add_argument("--root", help="Optional parent dir (defaults to ./0.products if present, else cwd).")
     p_init.add_argument("--force", action="store_true", help="Overwrite existing template files.")
     p_init.set_defaults(func=cmd_init)
+
+    p_plan = sub.add_parser("plan", help="Compare draft step layouts without creating a revision.")
+    p_plan.add_argument("target", help="Product directory containing manual.yaml")
+    p_plan.add_argument("--mode", choices=("auto", "assembly", "dense", "operation", "photo"), default="auto")
+    p_plan.add_argument("--overview", action="store_true", help="Reserve the finished-product image area.")
+    p_plan.add_argument("--compact", action="store_true", help="Compare folded strips and saddle-stitched booklets even if A4 fits.")
+    p_plan.add_argument("--pocket-mm", nargs=2, type=int, metavar=("WIDTH", "HEIGHT"),
+                        help="Usable insert footprint in mm after allowance. Does not verify thickness.")
+    p_plan.add_argument("--focus", type=int, help="Compare a wider step, numbered from 1.")
+    p_plan.add_argument("--break-after", type=int, help="Also estimate a front/back split after this step.")
+    p_plan.add_argument("--json", action="store_true", help="Include per-step graphic dimensions in mm.")
+    p_plan.set_defaults(func=cmd_plan)
+
+    p_studio = sub.add_parser("studio", help="Review and locally edit rendered candidates.")
+    p_studio.add_argument("target", help="Review directory created by compose")
+    p_studio.add_argument("--product", help="Product directory for archiving selected review PDFs")
+    p_studio.add_argument("--port", type=int, default=0, help="Loopback port (0 selects an available port)")
+    p_studio.set_defaults(func=cmd_studio)
+
+    p_intake = sub.add_parser("intake", help="Index local product evidence for review before writing a manual.")
+    p_intake.add_argument("target", help="Product materials directory")
+    p_intake.add_argument("--out", required=True, help="New evidence directory outside the input tree")
+    p_intake.set_defaults(func=cmd_intake)
+
+    p_compose = sub.add_parser("compose", help="Render print-size alternatives into a fresh review folder.")
+    p_compose.add_argument("target", help="Directory containing manual.yaml and assets")
+    p_compose.add_argument("--out", required=True, help="New review directory, never an existing revision")
+    p_compose.add_argument("--mode", choices=("auto", "assembly", "dense", "operation", "photo"), default="auto")
+    p_compose.add_argument("--focus", type=int, help="Give this step more space on the A4 sheet")
+    p_compose.add_argument("--pocket-mm", type=int, nargs=2, metavar=("WIDTH", "HEIGHT"))
+    p_compose.add_argument("--formats", nargs="+", choices=("a4", "fold", "pocket", "a6", "book130", "a5"))
+    p_compose.set_defaults(func=cmd_compose)
 
     p_trace = sub.add_parser("trace", help="Convert B&W line-art PNG/JPG to vector SVG.")
     p_trace.add_argument("input", help="Source PNG/JPG path.")

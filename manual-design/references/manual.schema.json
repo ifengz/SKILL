@@ -51,6 +51,15 @@
         "subtitle": {
           "type": "string"
         },
+        "brand": {
+          "type": "string",
+          "description": "Optional brand name printed in the manual header/cover."
+        },
+        "accent": {
+          "type": "string",
+          "pattern": "^#?[0-9A-Fa-f]{6}$",
+          "description": "Optional hex brand accent color (e.g. #1F3A5F); defaults to deep charcoal #1A1A1A."
+        },
         "notice": {
           "type": "string",
           "description": "Top-level assembly warning or preparation banner."

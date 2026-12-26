@@ -1,96 +1,76 @@
 ---
 name: manual-design
-description: 面向运营与 AI 助手的自包含产品安装说明书制作 Skill。内置环境自检、目录初始化、线稿去背景与转矢量 SVG（支持 vtracer/rembg 与零依赖兜底）、多语言 A4 公共模板、五金三数对账、防英文混中文、一键发布快照与改版标红找茬图（diff.png），可直接分享给任何同事独立使用。
+description: 源文件输入 → 模型分析与创作 → 按品牌与规范要求产出精细化印刷说明书（A4 单页 / 折页 / 小册）。覆盖视频与实拍拆解、精致双线宽矢量线稿、精简英文文案、五金三数对账与自动版本验收。
 ---
 
-# ManualDesign 说明书制作 Skill（自包含完整版）
+# ManualDesign 品牌化说明书制作 Skill
 
-本目录自带全部脚本（`scripts/`）、单页 A4 多语言公共模板（`assets/lib/`）与字段规范（`references/manual.schema.json`），既可在公司 `ManualDesign` 仓库内用，也可直接发给任意同事在空文件夹里独立运行。
+**核心公式**：`源视频 / 实拍图 / 工厂清单` → **AI 模型理解、设计、出线稿与写文案** → **规范门禁校验与品牌模板实排** → **可直接交付评审或印刷的精细说明书**。
 
-> 下方 `<SKILL_DIR>` 指本 `SKILL.md` 所在目录（在 `ManualDesign` 仓库内即 `skills/manual-design`）。
+> `<SKILL_DIR>` 指本 `SKILL.md` 所在目录。本目录自包含全部排版库（`assets/lib/`）、规范文档（`references/`）与门禁脚本（`scripts/`），不依赖外部项目即可独立运行。
 
----
+## 模型与脚本的边界（先收口，不把 Skill 变成重工作台）
 
-## 人、模型与脚本的明确分工（不要什么都塞进脚本）
+- **模型是主角（决定 90% 的质感）**：看视频抽关键帧、识别零件与五金、判断易装反风险、按 `references/brand-and-lineart.md` 产出精细双线宽线稿与精简英文文案、对渲染预览图做肉眼审美与结构复核。
+- **脚本是后台门禁（只做确定性活）**：校验五金三数与英文卫生、把线稿 PNG 裁白边转矢量 SVG、用统一品牌模板编译 PDF、生成 `preview.png` 与 `diff.png` 找茬图。
+- **`intake` / `plan` / `studio` 均退居按需可选**：日常只需 4 步闭环，不强迫用户走一串工作台命令。
 
-- **AI 模型负责“判断与理解”**（Skill 只给方向、要求和红线）：自己看视频/抽关键帧、识别零件与五金、拆步骤顺序、写精简英文文案、调用生图工具画无字黑白线稿、肉眼复核 `preview.png` / `diff.png`。
-- **脚本负责“确定性门禁”**（绝不放任模型自由发挥）：`validate_manual.py` 算五金三数、`raster_to_svg.py` 裁白边转矢量、`manualctl.py release` 升版快照编译、`verify_manual.py` 查 A4/纯矢量/漏中文/像素差异标红。
+## 4 步主工作流
 
----
+### 第 1 步：吃透源素材并给一份极简建议（模型主导）
+1. **先找全本地素材**（视频、实拍图、工厂清单、旧稿），只在缺失、撞款或缺关键五金装箱数时一次性反问用户。
+2. **模型自主看视频与原图**：按安装动作阶段抽关键帧，核实：
+   - 零件清单（A–N）与五金清单（1–N，区分「安装用量 `installed`」与「工厂实际装箱数 `packed`」）；
+   - 安装顺序与最容易装反的连接点；
+   - 适合的开本（常规 ≤6 步优先单页 A4；小包装或步数多时参考 `references/print-formats.md` 选折页/小册）。
+3. **先交简短建议再动手**（若用户已明确委托直接出稿，则简述判断后直接往下走）：说明建议分几步、哪步最易错、选什么开本、哪些工厂数字仍待确认。
 
-## 第 0 步：首次使用先自检环境 + 找素材
+### 第 2 步：精做品牌线稿与结构化内容（模型主导 + 规范约束）
+动手前先读 `references/brand-and-lineart.md`，严格执行两条质感红线：
+1. **线稿精细度**：
+   - 禁止直接对杂乱工厂实拍图硬转矢量；
+   - 用「原始关键帧（锁结构）+ 标杆线稿（锁画风）」生成**纯白底、纯黑双线宽、统一 30° 等轴测、零文字零标号**的线稿 PNG；
+   - 跑脚本转纯矢量 SVG（自动裁白边 + 滤噪点；优先调用 `vtracer`）：
+     ```bash
+     python3 <SKILL_DIR>/scripts/manualctl.py trace <产品目录>/assets/step-1.png
+     ```
+   - 零件与五金标号（A/B、1/2）不画进图片，统一写在 `assets/marks.json` 由 Typst 矢量叠加，保证清晰统一。
+2. **写入 `manual.yaml`**（遵循 `references/manual.schema.json`）：
+   - 填清品牌信息：`document.brand`（品牌名）、`document.accent`（可选品牌主色，如 `"#1F3A5F"`，留空默认深炭黑 `#1A1A1A`）；若有品牌 Logo，放进 `assets/brand-logo.svg`；
+   - 严格守住五金三数：`packed == installed + unused`；工厂未确认装箱数时 `packed` 和 `unused` 必须填 `null`，`document.status` 只能是 `draft`（严禁编造数字）；
+   - 英文步骤遵循 ASD-STE100：一句一动作、主动祈使句、尽量 ≤12–18 词、全篇术语统一。
 
-1. **新电脑首次运行**：跑一次环境自检，缺什么直接按提示装：
-   ```bash
-   python3 <SKILL_DIR>/scripts/manualctl.py doctor
-   ```
-2. **找素材优先级（不要上来就反问）**：
-   - 先查本地 `0-安装步骤/` 或用户指定目录；
-   - 本地没有且仓库 `AGENTS.md` 配了钉盘总目录时，按 SKU 搜索唯一匹配文件夹并下载；
-   - **只在 3 种情况反问用户**（且一次性问清）：本地与钉盘都找不到、撞款拿不准、或缺工厂确认的**五金装箱数** / 必须标红的防装反提醒。
-
----
-
-## AI 助手标准执行 4 步（全闭环）
-
-### 第 1 步：初始化或定位产品目录
-- **新产品**：直接跑（自动生成 v1 `manual.yaml` + 本地 `_lib/` 多语言排版库 + 含上下两排配件/五金与步骤用量徽章的 `manual.typ`）：
+### 第 3 步：实排多开本、可视化微调与门禁验收（脚本 + 人/模型）
+根据产品复杂度选择两条标准出口之一（均共用同一份 `manual.yaml` 和 `assets/`，绝不覆盖旧版）：
+- **多开本实排比选 + 可视化局部微调（推荐用于新产品或需比较小册/折页时）**：
+  1. 用同一份内容自动实排 A4、风琴折、`80×120 mm` 口袋小册、A6、`130×180 mm`、A5 等实体尺寸，自动筛掉字号小于 8pt、越界、碰撞或翻面打断关键步骤的方案：
+     ```bash
+     python3 <SKILL_DIR>/scripts/manualctl.py compose "<产品目录>" --out "<独立评审目录>"
+     ```
+  2. 打开本机可视化工作台，直观翻页、选开本、对照原版、按步骤微调文案或换图并导出新评审版本（不改原稿）：
+     ```bash
+     python3 <SKILL_DIR>/scripts/manualctl.py studio "<评审目录>" --product "<产品目录>"
+     ```
+- **标准单页 A4 一键发布**（自动校验 → 升版 `r(N+1)` → 编译纯矢量 PDF → 导出 `preview.png` → 备份 `source/` → 输出 `diff.png` 与 `verification.json`）：
   ```bash
-  python3 <SKILL_DIR>/scripts/manualctl.py init "<SKU 中文名>" --model "<SKU>" --title "<英文标题>"
+  python3 <SKILL_DIR>/scripts/manualctl.py release "<产品目录>" --note "本版改动说明"
   ```
-- **老产品改版**：只改产品根目录的 `manual.yaml`、`manual.typ`、`assets/`，**严禁覆盖** `1-output/rN/` 里的旧版本。
+- **下印前严查**（可加 `--require-vector` 强制纯矢量零位图）：自动拦截尺寸不对、文字越界、英文混入中文、五金算错或 `blocked` 状态。
 
-### 第 2 步：看视频抽帧 → 准备全新线稿（模型主导，不硬写死抽帧脚本）
-- **由模型自主决定抽帧时机**：拿到工厂安装视频后，模型按安装阶段自行抽取关键帧（覆盖：开箱全貌、每个安装动作、五金细节特写、最终成品），直接读帧识别零件 A–N、五金 1–N、安装顺序与朝向风险。
-- **禁止直接拿杂乱工厂实拍图硬转矢量**，先让图像模型按以下固定要求生成干净线稿 PNG：
-  > **固定工业线稿 Prompt 规范**
-  > - 视角：等轴测 3D 工业装配线稿（isometric technical line art）
-  > - 色彩：**纯白背景 + 纯黑等粗线条**，零灰度、零阴影、零渐变、零彩色
-  > - **严禁在图内生成任何文字、字母编号（A/B/1/2）、尺寸或箭头**（全部由 Typst 排版层叠加，避免变形发糊）
-- 转矢量 SVG（默认自动裁白边 + 滤噪点；优先调用 `vtracer`，未装时走内置零依赖引擎；杂乱实拍图可加 `--remove-bg` 调用 `rembg` 去背景）：
-  ```bash
-  python3 <SKILL_DIR>/scripts/manualctl.py trace <产品目录>/assets/part-A.png
-  ```
+### 第 4 步：视觉复核与大白话交付（模型肉眼把关）
+出图后模型**必须打开 `preview.png`（改版时加看 `diff.png`）逐项肉眼复核**：
+- **纯黑白品牌与呼吸感**：页眉品牌条、字体层级、留白比例（60%–78%）、黑底白字 `!` 警示圆标与白底细线放大框是否干净锐利；
+- **线稿与结构保真**：孔位数量、正反朝向、螺母顺序是否与源视频一致，无选框/控制点/碎点残留；
+- **文字与警示**：无裁切重叠、顶部清单与步骤角标一一对应。
 
-### 第 3 步：填写 `manual.yaml` 并严格核对五金三数与英文文案
-- 遵循 `references/manual.schema.json`：
-  - `document.status` 只能填 `draft`（草稿）、`blocked`（禁印）、`approved`（可下印）。
-  - `document.language` 支持 `en / zh / de / fr / es`，公共模板里的 `DO NOT PRINT` / `FIXING DETAIL` 等标签会自动切换语言。
-  - 每个五金件必须写清 `packed`（装箱数）、`installed`（安装用量）、`unused`（剩余备用），满足 `packed == installed + unused`。
-  - **工厂未确认装箱数时**：`packed` 和 `unused` 必须填 `null`，且 `document.status` 只能是 `draft`（严禁编造数字或标 `approved`）。
-- **英文步骤文案规范（吸收自 ASD-STE100 简化技术英语）**：
-  - 每条动作只写 **1 个动作**、尽量 **≤ 20 个英文词**（超过 22 词时校验会自动提醒）；
-  - 用**主动祈使句**（写 `Align shelf B with frames A.`，不写 `Shelf B should be aligned with frames A.`）；
-  - 全篇术语统一（如统一叫 `Hex key`，不混用 `Allen wrench / L-key`）；不要从微信/钉钉直接粘贴带不可见零宽空格的文本（校验会自动揪出）。
+给运营或业务同学交付时只说大白话，直接给 4 样东西：**成品 PDF 路径**、**`preview.png` 路径**、**`diff.png`（改版时）**，以及一句明确结论（**可印刷 PASS** 还是 **草稿 DRAFT / 缺哪项确认**）。
 
-### 第 4 步：一键发布 + 自动校验 + 改版标红图（一条命令全跑完）
-```bash
-python3 <SKILL_DIR>/scripts/manualctl.py release "<产品目录>" --note "本版改动说明"
-```
-这条命令会自动完成 6 件事：
-1. 校验 `manual.yaml`（标了 `blocked` 或螺丝算错直接拦截）；
-2. 自动递增新版本号 `1-output/r(N+1)/`（绝不覆盖旧版）；
-3. 调 Typst 编译 A4 PDF，并自动渲染 `preview.png`；
-4. 自动快照本版 `source/`（留作历史证据）；
-5. 自动检查 A4 尺寸、页数、文字越界、**英文说明书是否混入中文**（加 `--require-vector` 可强制纯矢量零位图）；
-6. 如有上一版，自动生成 **`diff.png` 改版标红找茬图**并按变动比例分级提醒（0% 提醒可能未重编、>15% 提醒重点防跑版）。
+## 按需可选的辅助工具
 
-### 日常维护：检查上游开源工具更新（只读，不自动修改）
-```bash
-python3 <SKILL_DIR>/scripts/manualctl.py check-upstream
-```
-比对 `references/upstream-sources.yaml` 中各核心依赖与可选加速器的本机版本和 GitHub / PyPI 最新版。升级任意核心工具后，必须跑单元测试 + 1 个真实产品 `release` 并检查 `diff.png` 确认版面未跑偏。
-
----
-
-## 视觉复核红线（出图后必须肉眼扫一眼 `preview.png` 和 `diff.png`）
-- 源素材不能残留编辑器选框、控制点或脏背景；
-- 纸面不能过空（正常单页有效填充约 60%–80%）也不能文字裁切/重叠；
-- 红色防装反警示完整、配件区与步骤区编号一一对应。
-
-## 给运营同学的交付格式（大白话，不甩技术术语）
-只给运营看 4 样东西：
-1. **成品 PDF 路径**；
-2. **`preview.png` 预览图路径**；
-3. **改版时附 `diff.png` 标红对比图路径**（附变动比例与提醒）；
-4. **一句明确状态**：**可印刷（PASS）** 还是 **草稿（DRAFT / INCOMPLETE）**，未达标时直接写清还差哪一项。
+| 场景 | 命令 | 说明 |
+|---|---|---|
+| 新电脑首次装环境 | `manualctl.py doctor` | 1 秒检查 Python、依赖、Typst、`vtracer`、`rembg` |
+| 新建空白产品目录 | `manualctl.py init "<名称>" --model "<SKU>" --title "<标题>"` | 生成带品牌模板 `_lib/` 的初始骨架 |
+| 源资料极杂乱（几十个混杂文件） | `manualctl.py intake "<资料目录>" --out "<工作区>"` | 自动建来源索引、视频抽帧与缩略联系表 |
+| 画图前先测多开本容量 | `manualctl.py plan "<产品目录>" --compact --json` | 不出图先算单页/折页/小册装不装得下 |
+| 检查开源工具新版本 | `manualctl.py check-upstream` | 只读比对 `references/upstream-sources.yaml` 上游版本 |

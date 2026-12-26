@@ -1,0 +1,966 @@
+<!doctype html>
+<html lang="zh-CN">
+  <meta charset="utf-8" /><meta
+    name="viewport"
+    content="width=device-width, initial-scale=1"
+  />
+  <title>说明书工作台</title>
+  <style>
+    * {
+      box-sizing: border-box;
+    }
+    body {
+      margin: 0;
+      color: #192621;
+      background: #edefeb;
+      font:
+        14px/1.5 system-ui,
+        "PingFang SC",
+        sans-serif;
+      --green: #165844;
+      --bd: #dce2dd;
+      --gray: #5b6661;
+    }
+    button,
+    select,
+    input,
+    textarea,
+    a {
+      font: inherit;
+      color: inherit;
+    }
+    button,
+    select,
+    a,
+    .upload {
+      cursor: pointer;
+      border: 1px solid var(--bd);
+      background: white;
+      border-radius: 7px;
+      padding: 8px 12px;
+      text-decoration: none;
+    }
+    button:hover,
+    a:hover,
+    select:hover,
+    .upload:hover {
+      background: #edf5ef;
+    }
+    button:disabled {
+      opacity: 0.45;
+      cursor: default;
+    }
+    input:focus,
+    select:focus,
+    textarea:focus,
+    button:focus-visible,
+    a:focus-visible {
+      outline: 2px solid var(--green);
+      outline-offset: 1px;
+    }
+    .primary {
+      background: var(--green);
+      color: white;
+      border-color: var(--green);
+      font-weight: 600;
+    }
+    .primary:hover {
+      background: #134636;
+    }
+    header,
+    .row {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+    }
+    .end {
+      margin-left: auto;
+    }
+    header {
+      height: 66px;
+      padding: 0 22px;
+      background: #fff;
+      border-bottom: 1px solid var(--bd);
+    }
+    .brand {
+      width: 27px;
+      color: var(--green);
+    }
+    h1 {
+      font-size: 17px;
+      margin: 0;
+      letter-spacing: 0.02em;
+    }
+    .stamp {
+      background: #fff2e0;
+      color: #814118;
+      font-size: 12px;
+      padding: 3px 8px;
+      border-radius: 5px;
+    }
+    #sku {
+      font-family: ui-monospace, monospace;
+      border-left: 1px solid var(--bd);
+      padding-left: 14px;
+      margin-left: 6px;
+    }
+    .shell {
+      display: grid;
+      grid-template-columns: 220px minmax(320px, 1fr) minmax(320px, 25%);
+      height: calc(100dvh - 66px);
+    }
+    aside,
+    section {
+      background: white;
+      overflow: auto;
+      padding: 20px;
+    }
+    aside {
+      border-right: 1px solid var(--bd);
+      padding: 20px 15px;
+    }
+    section {
+      border-left: 1px solid var(--bd);
+    }
+    h2 {
+      font-size: 14px;
+      margin: 0 0 12px;
+    }
+    aside h2 {
+      padding-left: 5px;
+    }
+    .muted,
+    small {
+      color: var(--gray);
+      font-size: 12px;
+    }
+    .card {
+      width: 100%;
+      padding: 13px 11px;
+      text-align: left;
+      margin-bottom: 7px;
+      display: grid;
+      gap: 3px;
+    }
+    .card.selected {
+      background: #f0f6f2;
+      border-color: var(--green);
+      color: var(--green);
+    }
+    .card b {
+      font-size: 14px;
+    }
+    .tip {
+      font-size: 11px;
+      border-radius: 4px;
+      color: var(--green);
+      font-weight: 600;
+      background: #d7ebe0;
+      padding: 1px 4px;
+    }
+    .divider {
+      height: 1px;
+      background: var(--bd);
+      margin: 20px 0;
+    }
+    summary {
+      cursor: pointer;
+    }
+    .narr {
+      font-size: 12px;
+      color: var(--gray);
+      padding: 0 5px;
+      line-height: 1.7;
+    }
+    .narr p {
+      overflow-wrap: anywhere;
+    }
+    #status {
+      min-height: 24px;
+      font-size: 13px;
+      overflow-wrap: anywhere;
+      color: var(--green);
+      margin: 10px 0;
+    }
+    #status.error {
+      color: #a02b21;
+    }
+    #archive {
+      display: grid;
+      gap: 8px;
+      margin-top: 16px;
+      padding-top: 16px;
+      border-top: 1px solid var(--bd);
+      overflow-wrap: anywhere;
+    }
+    #archived {
+      color: var(--green);
+      text-align: center;
+    }
+    main {
+      min-width: 0;
+      display: flex;
+      flex-direction: column;
+      overflow: hidden;
+    }
+    .tools {
+      min-height: 58px;
+      justify-content: center;
+      flex-wrap: wrap;
+      padding: 10px;
+    }
+    .tools button,
+    .tools select {
+      font-size: 13px;
+      padding: 6px 10px;
+      background: transparent;
+      border-color: #ced6d0;
+    }
+    .tools button:hover,
+    .tools button.active {
+      background: #fff;
+    }
+    #pages {
+      min-width: 76px;
+      text-align: center;
+      font-size: 13px;
+    }
+    #tray {
+      flex: 1;
+      overflow: auto;
+      padding: 12px 24px 25px;
+    }
+    #paper {
+      display: flex;
+      align-items: center;
+      min-height: 100%;
+      gap: 12px;
+      margin: auto;
+      justify-content: center;
+    }
+    .leaf {
+      flex: 1;
+      min-width: 0;
+      position: relative;
+      text-align: center;
+    }
+    .leaf img {
+      vertical-align: middle;
+      max-width: 100%;
+      max-height: calc(100dvh - 228px);
+      box-shadow:
+        0 4px 16px #16271b1c,
+        0 0 1px #16271b6b;
+    }
+    .leaf small {
+      display: block;
+      font-size: 12px;
+      padding: 7px;
+    }
+    .big #paper {
+      min-width: 950px;
+    }
+    .big img {
+      width: 100%;
+      max-height: none;
+    }
+    #thumbs {
+      display: flex;
+      gap: 8px;
+      overflow-x: auto;
+      padding: 12px 18px;
+      background: #e3e7e2;
+      min-height: 82px;
+      align-items: center;
+    }
+    #thumbs button {
+      padding: 2px;
+      border-radius: 2px;
+      flex: none;
+      position: relative;
+      border: 1px solid transparent;
+    }
+    #thumbs button.selected {
+      border-color: var(--green);
+      outline: 1px solid var(--green);
+    }
+    #thumbs img {
+      display: block;
+      height: 56px;
+    }
+    #thumbs span {
+      position: absolute;
+      bottom: 0;
+      right: 0;
+      background: #203e33db;
+      color: #fff;
+      padding: 0 4px;
+      font-size: 10px;
+    }
+    #fields {
+      min-width: 0;
+      margin: 0;
+      border: 0;
+      padding: 0;
+    }
+    label {
+      font-size: 13px;
+      font-weight: 600;
+      display: block;
+      margin: 14px 0 6px;
+    }
+    input,
+    textarea,
+    section select {
+      display: block;
+      width: 100%;
+      border: 1px solid #cdd6cf;
+      border-radius: 6px;
+      background: #fff;
+      padding: 9px 10px;
+      resize: vertical;
+      font-size: 14px;
+      line-height: 1.55;
+    }
+    #warning {
+      color: #a32622;
+    }
+    #evidence {
+      font-size: 12px;
+      overflow-wrap: anywhere;
+      margin-top: 6px;
+      color: var(--gray);
+      line-height: 1.7;
+    }
+    #save {
+      flex: 1;
+    }
+    #uploadNote {
+      color: var(--gray);
+      font-size: 12px;
+      overflow-wrap: anywhere;
+    }
+    .upload {
+      display: block;
+      margin: 0;
+      text-align: center;
+      padding: 9px;
+      font-weight: 400;
+    }
+    #file {
+      display: none;
+    }
+    .note {
+      margin: 16px 0;
+      color: #6c5326;
+      font-size: 12px;
+    }
+    #slot {
+      flex: 1;
+      min-width: 84px;
+    }
+    #clear {
+      font-size: 12px;
+      padding: 7px;
+    }
+    .quiet {
+      display: flex;
+      gap: 6px;
+      align-items: center;
+      margin: 10px 0 0;
+      font-weight: 400;
+      color: var(--gray);
+    }
+    .quiet input {
+      width: auto;
+      accent-color: var(--green);
+    }
+    [hidden] {
+      display: none !important;
+    }
+    @media (max-width: 970px) {
+      .shell {
+        grid-template-columns: 166px minmax(260px, 1fr) 290px;
+      }
+      section,
+      aside {
+        padding: 13px;
+      }
+      .card {
+        padding: 9px;
+      }
+      .tools {
+        gap: 6px;
+      }
+      header {
+        padding: 0 11px;
+      }
+      #sku {
+        display: none;
+      }
+      .stamp {
+        font-size: 11px;
+      }
+    }
+    @media (max-width: 740px) {
+      header {
+        height: auto;
+        min-height: 56px;
+        flex-wrap: wrap;
+        padding: 10px;
+        gap: 6px;
+      }
+      h1 {
+        font-size: 15px;
+      }
+      header select,
+      header a {
+        font-size: 12px;
+        padding: 6px;
+      }
+      .shell {
+        display: block;
+        height: auto;
+      }
+      #formats {
+        display: flex;
+        gap: 8px;
+        overflow: auto;
+      }
+      .card {
+        flex: 0 0 150px;
+      }
+      aside .divider,
+      .narr {
+        display: none;
+      }
+      aside {
+        padding: 9px;
+      }
+      aside h2 {
+        margin-bottom: 6px;
+      }
+      #tray {
+        padding: 6px 12px 18px;
+        min-height: 30vh;
+      }
+      .leaf img {
+        max-height: 60vh;
+      }
+      section {
+        padding: 20px;
+      }
+      .tools {
+        min-height: 45px;
+      }
+      .big #paper {
+        min-width: 650px;
+      }
+    }
+  </style>
+  <header>
+    <svg class="brand" viewBox="0 0 28 30" fill="currentColor">
+      <path
+        d="M0 6 14 0 28 6 14 12ZM0 10 14 16 28 10V15L14 21 0 15ZM0 19 14 25 28 19V24L14 30 0 24Z"
+      />
+    </svg>
+    <h1>说明书工作台</h1>
+    <span id="sku"></span><span class="stamp">评审稿 · 禁印</span
+    ><select id="version" aria-label="版本" class="end"></select
+    ><a id="download" class="primary" download>下载 PDF</a>
+  </header>
+  <div class="shell">
+    <aside>
+      <h2>实排方案</h2>
+      <div id="formats"></div>
+      <div class="narr">
+        <p id="size"></p>
+        <div class="divider"></div>
+        <b>制作检查</b>
+        <p id="quality"></p>
+        <details id="rejected">
+          <summary></summary>
+          <div></div>
+        </details>
+        <p class="note" id="issues"></p>
+      </div>
+    </aside>
+    <main>
+      <div class="tools row">
+        <button id="prev" aria-label="上一页">←</button><span id="pages"></span
+        ><button id="next" aria-label="下一页">→</button
+        ><button id="zoom">放大</button
+        ><button id="compare" disabled>对照原版</button>
+      </div>
+      <div id="tray"><div id="paper"></div></div>
+      <div id="thumbs"></div>
+    </main>
+    <section>
+      <h2>局部编辑</h2>
+      <form id="form">
+        <fieldset id="fields">
+          <select id="step" aria-label="选择步骤"></select>
+          <div id="evidence"></div>
+          <label for="title">步骤标题</label
+          ><input id="title" required maxlength="160" />
+          <label for="actions">动作 <small>每行一条，自动编号</small></label
+          ><textarea id="actions" rows="5" required maxlength="1600"></textarea>
+          <label for="warning">提醒</label
+          ><textarea id="warning" rows="2" maxlength="360"></textarea>
+          <label for="slot">局部换图</label>
+          <div class="row">
+            <select id="slot">
+              <option value="step">步骤主图</option>
+              <option value="detail">细节放大图</option></select
+            ><button type="button" id="choose">选择图片</button
+            ><button type="button" id="clear" hidden>撤销</button>
+          </div>
+          <input
+            id="file"
+            type="file"
+            accept="image/svg+xml,image/png,image/jpeg"
+          />
+          <div id="uploadNote">SVG、PNG 或 JPG，最大 10 MB</div>
+          <label class="quiet" id="focusRow"
+            ><input type="checkbox" id="focus" />在单页上加宽这一步</label
+          >
+          <div class="divider"></div>
+          <div class="row">
+            <button id="reset" type="reset">还原</button
+            ><button id="save" class="primary" type="submit" disabled>
+              重排并保存新版
+            </button>
+          </div>
+        </fieldset>
+      </form>
+      <div role="status" id="status"></div>
+      <div class="muted">
+        保存时检查全部方案，当前方案不合格会保留上版。换图后需复核引线与方向。
+      </div>
+      <div id="archive" hidden>
+        <div>归档产品 · <b id="product"></b></div>
+        <button id="export" type="button">归档评审稿</button>
+        <a id="archived" download hidden></a>
+      </div>
+    </section>
+  </div>
+  <script>
+    const el = (id) => document.getElementById(id),
+      say = (msg, err = false) => {
+        el("status").className = err ? "error" : "";
+        el("status").textContent = msg;
+      },
+      make = (tag, txt, cls) => {
+        let b = document.createElement(tag);
+        if (txt !== undefined) b.textContent = txt;
+        if (cls) b.className = cls;
+        return b;
+      };
+    const names = {
+      a4: "A4 单页",
+      pocket: "口袋小册",
+      a6: "A6 小册",
+      book130: "中型小册",
+      a5: "A5 小册",
+      fold: "折页",
+    };
+    let data,
+      choice,
+      page = 1,
+      step = 1,
+      compare = false,
+      dirty = false,
+      busy = false;
+    const url = (path) => "/v/" + data.version + "/" + path,
+      options = () =>
+        data.report.candidates.filter((c) => c.result === "draft"),
+      current = () => options().find((c) => c.key === choice),
+      file = () => el("file").files[0];
+    function setBusy(yes) {
+      busy = yes;
+      el("fields").disabled = busy;
+      el("version").disabled = busy;
+      el("export").disabled = busy || dirty;
+    }
+    function changed(yes) {
+      dirty = yes;
+      el("save").disabled = !yes;
+      el("export").disabled = busy || dirty;
+      if (dirty) el("archived").hidden = true;
+      el("status").textContent = yes ? "改动还未保存" : "";
+    }
+    function canLeave() {
+      if (busy) return false;
+      if (dirty) {
+        say("请先保存新版或还原本步改动。", true);
+        return false;
+      }
+      return true;
+    }
+    async function request(path, arg) {
+      let r = await fetch(path, arg),
+        d = await r.json();
+      if (!r.ok) throw Error(d.error || "读取失败");
+      return d;
+    }
+    function pageFor(n, c = current()) {
+      if (c.kind === "saddle") return c.step_pages[n - 1];
+      if (c.kind === "fold") {
+        let i = c.faces.findIndex((f) => f.n === n);
+        return c.sides.findIndex((s) => s.includes(i)) + 1;
+      }
+      return 1;
+    }
+    function option(label, v) {
+      const x = make("option", label);
+      x.value = v;
+      return x;
+    }
+    function fill() {
+      let x = data.steps[step - 1];
+      el("step").value = step;
+      el("title").value = x.title;
+      el("actions").value = x.actions.join("\n");
+      el("warning").value = x.warning || "";
+      el("warning").required = !!x.warning;
+      el("evidence").textContent =
+        "来源  " +
+        ([x.evidence].flat().filter(Boolean).join("  ·  ") || "待补充");
+      el("file").value = "";
+      el("slot").value = "step";
+      el("slot").disabled = false;
+      el("uploadNote").textContent = "SVG、PNG 或 JPG，最大 10 MB";
+      el("clear").hidden = true;
+      el("focus").checked = current().focus === step;
+      el("focusRow").hidden = choice !== "a4";
+      changed(false);
+    }
+    function showPage(n, autoStep = true) {
+      const c = current();
+      page = Math.max(1, Math.min(n, c.pages));
+      if (autoStep && !dirty) {
+        const s = data.steps.findIndex((_, i) => pageFor(i + 1) === page);
+        if (s >= 0 && pageFor(step) !== page) {
+          step = s + 1;
+          fill();
+        }
+      }
+      el("pages").textContent =
+        (c.kind === "fold" ? "纸面 " : "第 ") + page + " / " + c.pages;
+      el("prev").disabled = page === 1;
+      el("next").disabled = page === c.pages;
+      const path = c.previews[page - 1].preview;
+      const leaf = (addr, txt) => {
+        let l = make("div", undefined, "leaf"),
+          i = make("img");
+        i.alt = txt;
+        i.src = addr;
+        i.onerror = () => say("此版本的页面无法读取。", true);
+        l.append(i, make("small", txt));
+        return l;
+      };
+      const base = data.report.edited?.base;
+      const paper = el("paper");
+      paper.replaceChildren();
+      if (compare && base !== undefined) {
+        const old = data.parent.find(
+          (x) => x.key === choice && x.result === "draft",
+        );
+        const oldPage =
+          pageFor(step) === page
+            ? pageFor(step, old)
+            : Math.min(page, old.pages);
+        paper.append(
+          leaf(
+            "/v/" + base + "/" + old.previews[oldPage - 1].preview,
+            (base ? "版本 " + base : "初稿") + " · 第 " + oldPage + " 页",
+          ),
+        );
+      }
+      paper.append(
+        leaf(
+          url(path),
+          names[choice] +
+            " · " +
+            (data.version ? "版本 " + data.version : "初稿") +
+            " · 第 " +
+            page +
+            " 页",
+        ),
+      );
+      for (const button of el("thumbs").children)
+        button.classList.toggle("selected", +button.dataset.n === page);
+      let selected = el("thumbs").querySelector(".selected");
+      if (selected)
+        el("thumbs").scrollLeft =
+          selected.offsetLeft -
+          el("thumbs").offsetLeft -
+          el("thumbs").clientWidth / 2 +
+          selected.offsetWidth / 2;
+    }
+    function render() {
+      const c = current();
+      if (!c) throw Error("没有通过排版检查的方案。请查看 options.json。");
+      el("sku").textContent = data.report.model;
+      el("version").replaceChildren(
+        ...data.versions.map((v) => option(v ? "版本 " + v : "初稿", v)),
+      );
+      el("version").value = data.version;
+      el("archive").hidden = !data.product;
+      el("product").textContent = data.product;
+      el("archived").hidden = true;
+      el("download").href = url(c.file);
+      el("download").download =
+        data.report.model + "-" + choice + "-v" + data.version + ".pdf";
+      el("formats").replaceChildren();
+      for (let item of options()) {
+        let key = item.key,
+          b = make(
+            "button",
+            undefined,
+            "card" + (key === choice ? " selected" : ""),
+          ),
+          head = make("div", undefined, "row");
+        b.dataset.key = key;
+        head.append(make("b", names[key]));
+        if (key === data.report.recommended)
+          head.append(make("span", "推荐", "tip"));
+        b.append(
+          head,
+          make("small", item.closed_mm.join(" × ") + " mm"),
+          make(
+            "small",
+            item.kind === "fold"
+              ? item.panels + " 联 · " + item.panels * 2 + " 面"
+              : item.pages +
+                  " 页" +
+                  (item.kind === "saddle" ? " · 骑马订" : ""),
+          ),
+        );
+        b.onclick = () => {
+          if (!canLeave()) return;
+          choice = key;
+          compare = false;
+          render();
+        };
+        el("formats").append(b);
+      }
+      el("size").textContent =
+        c.kind === "fold"
+          ? "展开 " +
+            c.trim_mm.join(" × ") +
+            " mm，沿 " +
+            c.folds_mm.join("、") +
+            " mm 处折叠。"
+          : c.kind === "saddle"
+            ? "摊开 " +
+              c.closed_mm[0] * 2 +
+              " × " +
+              c.closed_mm[1] +
+              " mm · " +
+              c.sheets +
+              " 张套折。"
+            : "单张阅读，可一次查看全过程。";
+      el("quality").textContent =
+        "最小文字 " +
+        Math.min(...c.previews.map((p) => p.min_type_pt)) +
+        " pt · " +
+        (data.report.evidence_links === "checked"
+          ? "引用位置有效，图文仍需复核"
+          : "来源尚未索引") +
+        "。" +
+        (c.within_pocket_xy ? "平面尺寸可放，厚度待核。" : "装盒待实测。");
+      const rejected = data.report.candidates.filter(
+        (x) => x.result !== "draft",
+      );
+      el("rejected").hidden = !rejected.length;
+      el("rejected").querySelector("summary").textContent =
+        "未入选 " + rejected.length + " 种";
+      el("rejected")
+        .querySelector("div")
+        .replaceChildren(
+          ...rejected.map((r) =>
+            make("p", names[r.key] + " · " + r.reason.split("\n")[0]),
+          ),
+        );
+      const notices = data.report.issues
+        .filter((i) => i.code === "SOURCE_REVIEW")
+        .map((i) => "待核对 " + i.path + " · " + i.message);
+      if (
+        data.report.issues.some((i) => i.code === "INCOMPLETE_RECONCILIATION")
+      )
+        notices.unshift("装箱数或备用数未确认，请核对工厂清单。");
+      if (data.report.edited)
+        notices.push("局部修改后，请重新核对对应图示和来源。");
+      el("issues").replaceChildren(...notices.map((t) => make("p", t)));
+      el("step").replaceChildren(
+        ...data.steps.map((s, i) => option(i + 1 + "  " + s.title, i + 1)),
+      );
+      el("thumbs").replaceChildren();
+      for (let p of c.previews) {
+        const b = make("button"),
+          img = make("img");
+        b.dataset.n = p.page;
+        img.src = url(p.preview);
+        img.alt = "第 " + p.page + " 页";
+        b.append(img, make("span", p.page));
+        b.onclick = () => showPage(p.page);
+        el("thumbs").append(b);
+      }
+      el("compare").disabled =
+        !data.report.edited || c.key !== data.report.edited.format;
+      el("compare").classList.toggle("active", compare);
+      fill();
+      showPage(pageFor(step), false);
+    }
+    async function load(path) {
+      setBusy(true);
+      try {
+        let s = await request(path);
+        data = s;
+        choice = data.report.edited?.format || data.report.recommended;
+        step = data.report.edited?.step || 1;
+        compare = false;
+        render();
+        if (!data.report.edited) showPage(1, false);
+      } catch (e) {
+        say(e.message, true);
+      } finally {
+        setBusy(false);
+      }
+    }
+    el("version").onchange = (e) => {
+      const version = e.target.value;
+      e.target.value = data.version;
+      if (canLeave()) load("/v/" + version + "/state");
+    };
+    el("step").onchange = (e) => {
+      if (!canLeave()) {
+        e.target.value = step;
+        return;
+      }
+      step = Number(e.target.value);
+      fill();
+      showPage(pageFor(step), false);
+    };
+    for (const id of ["title", "actions", "warning", "focus"])
+      el(id).oninput = () => changed(true);
+    el("choose").onclick = () => el("file").click();
+    el("clear").onclick = () => {
+      el("file").value = "";
+      el("file").onchange();
+    };
+    el("file").onchange = () => {
+      if (file()?.size > 10485760) {
+        el("file").value = "";
+        say("图片超过 10 MB。", true);
+        return;
+      }
+      el("clear").hidden = !file();
+      el("slot").disabled = !!file();
+      el("uploadNote").textContent = file()
+        ? file().name + " · 此图原有标注会清除，需重新核对。"
+        : "SVG、PNG 或 JPG，最大 10 MB";
+      changed(true);
+    };
+    el("prev").onclick = () => showPage(page - 1);
+    el("next").onclick = () => showPage(page + 1);
+    el("compare").onclick = () => {
+      compare = !compare;
+      el("compare").classList.toggle("active", compare);
+      showPage(page, false);
+    };
+    el("zoom").onclick = () => {
+      let on = el("tray").classList.toggle("big");
+      el("zoom").textContent = on ? "适合窗口" : "放大";
+    };
+    el("form").onreset = (e) => {
+      e.preventDefault();
+      fill();
+      showPage(pageFor(step), false);
+    };
+    el("form").onsubmit = async (e) => {
+      e.preventDefault();
+      if (busy || !dirty) return;
+      setBusy(true);
+      say("正在重排各版式并检查图文…");
+      try {
+        const img = file()
+          ? await new Promise((res, rej) => {
+              let r = new FileReader();
+              r.onload = () => res(r.result.split(",")[1]);
+              r.onerror = () => rej(Error("图片读取失败"));
+              r.readAsDataURL(file());
+            })
+          : null;
+        const payload = {
+          base: data.version,
+          latest: data.versions.at(-1),
+          format: choice,
+          step,
+          title: el("title").value,
+          actions: el("actions")
+            .value.split("\n")
+            .filter((s) => s.trim()),
+          warning: el("warning").value,
+          image: img,
+          slot: el("slot").value,
+          focus:
+            choice !== "a4"
+              ? current().focus
+              : el("focus").checked
+                ? step
+                : current().focus === step
+                  ? null
+                  : current().focus,
+        };
+        data = await request("/save", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify(payload),
+        });
+        compare = false;
+        render();
+        say("已保存版本 " + data.version + "。可对照修改前的页面。");
+      } catch (err) {
+        say(err.message, true);
+      } finally {
+        setBusy(false);
+      }
+    };
+    el("export").onclick = async () => {
+      if (!data.product || !canLeave()) return;
+      setBusy(true);
+      const link = el("archived");
+      link.hidden = true;
+      say("正在核对并归档评审稿…");
+      try {
+        const result = await request("/export", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            version: data.version,
+            latest: data.versions.at(-1),
+            format: choice,
+          }),
+        });
+        link.href = result.url;
+        link.download = result.pdf;
+        link.textContent = "下载已归档 PDF · " + result.revision;
+        link.hidden = false;
+        say(names[choice] + "已归档为 " + result.revision + "，仅供评审。");
+      } catch (err) {
+        say(err.message, true);
+      } finally {
+        setBusy(false);
+      }
+    };
+    window.onbeforeunload = (e) => {
+      if (dirty) {
+        e.preventDefault();
+        e.returnValue = "";
+      }
+    };
+    load("/state");
+  </script>
+</html>

@@ -1,28 +1,34 @@
-// Canonical design tokens for ManualDesign single-page A4 assembly manuals.
-
-#let color-ink = black
-#let color-warning = rgb("b91e20")
-#let color-border = black
-
-#let font-family = ("Arial", "Helvetica Neue", "Liberation Sans", "DejaVu Sans")
-
+// A4 print sizes & brandable visual tokens. Distances are measured on the finished sheet.
 #let page-paper = "a4"
-#let page-margin = (x: 7mm, y: 6.5mm)
-
-#let size-title = 15.5pt
-#let size-model = 9.5pt
-#let size-subtitle = 8pt
-#let size-step-title = 10pt
-#let size-body = 8.5pt
-#let size-warning = 8pt
-#let size-usage = 7.5pt
-#let size-part-label = 7.2pt
-#let size-footer = 7pt
-
-#let stroke-card = 0.4pt + color-border
-#let stroke-part = 0.35pt + color-border
-
-#let step-badge-radius = 2.3mm
-#let step-grid-gutter = 1.6mm
+#let page-margin = (x: 8mm, y: 7mm)
+#let color-ink = rgb("1A1A1A")
+#let color-muted = rgb("595959")
+#let color-surface = rgb("F5F6F7")
+#let color-border = rgb("C8CDD3")
+#let color-accent = rgb("1A1A1A")
+#let color-warning = rgb("B91E20")
+#let font-family = ("Helvetica Neue", "Arial", "Liberation Sans", "DejaVu Sans")
+#let size-title = 21pt
+#let size-step-title = 12pt
+#let size-body = 10pt
+#let size-warning = size-body
+#let size-usage = 8.5pt
+#let size-part-label = 8.5pt
+#let size-footer = 8.5pt
+#let size-detail = 8pt
+#let size-badge = 11pt
+#let baseline = 1.25em
+#let space = 1mm
+#let stroke-section = 0.75pt + color-ink
+#let stroke-divider = 0.4pt + color-border
+#let tag-radius = 2mm
+#let step-badge-radius = 3.2mm
+#let step-title-gap = 2.6mm
+#let step-top = 3mm
+#let step-grid-gutter = 6mm
+#let step-row-gutter = 3mm
 #let step-card-height = 74mm
+#let min-graphic-height = 32mm
 #let part-cell-height = 22mm
+#let detail-radius = 2mm
+#let detail-inset = (x: 2.4mm, y: 2.2mm)
