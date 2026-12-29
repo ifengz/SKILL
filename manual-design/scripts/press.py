@@ -1,18 +1,31 @@
 #!/usr/bin/env python3
 """Minimal deterministic pre-press & visual-QA CLI for ManualDesign.
 
+Clean Workspace Convention:
+  All intermediate engineering files live inside `<product_dir>/.manual-work/`:
+    .manual-work/
+      manual.typ
+      content.json          (optional, enables text/BOM editing in browser)
+      _lib/
+      assets/               (hero.png, step-*.png, marks.json, ...)
+      qa/                   (build-report.json, crops/)
+  Deliverable folder (`--out`, or `<product_dir>` directly when no other files exist)
+  contains ONLY the final `<SKU>.pdf` and `preview*.png`.
+
 Subcommands:
   1. plan   — Area-conservation pagination calculator (A4 Single / A4 Duplex / A5 Booklet).
   2. prep   — Clean line-art to pure #FFFFFF background + crisp #111111 ink + tight crop.
   3. grid   — Overlay 0.1–0.9 coordinate grid on step images (for exact marks.json readout).
   4. build  — Validate marks & BOM coverage (FAIL/WARN), sync _lib/, compile Typst,
-              render PNG previews + optional 100% zoomed audit crops.
+              render PNG previews (deliverable dir) + optional 100% crops (in .manual-work/qa/).
   5. crops  — Slice rendered preview PNGs into 100% zoomed bands for adversarial review.
-  6. edit   — Zero-dependency local browser drag-and-drop editor for marks.json + 1-click rebuild.
+  6. edit   — Zero-dependency local browser editor (marks drag + text/BOM edit + step image swap)
+              with 1-click Save & Rebuild PDF.
 """
 from __future__ import annotations
 
 import argparse
+import io
 import json
 import mimetypes
 import re
@@ -22,7 +35,7 @@ import sys
 import webbrowser
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
-from urllib.parse import urlparse
+from urllib.parse import parse_qs, urlparse
 
 from PIL import Image, ImageDraw, ImageOps
 import pypdfium2 as pdfium
@@ -35,6 +48,25 @@ FONTS_DIR = SKILL_DIR / "assets" / "fonts"
 VALID_MARK_KEYS = {"id", "caption", "x", "y", "to"}
 
 
+def _resolve_work_and_typ(target: str) -> tuple[Path, Path]:
+    """Accept either a manual.typ path, a .manual-work dir, or a product root dir."""
+    p = Path(target).resolve()
+    if p.is_file():
+        return p.parent, p
+    hidden = p / ".manual-work"
+    if (hidden / "manual.typ").exists() or hidden.is_dir():
+        return hidden, hidden / "manual.typ"
+    return p, p / "manual.typ"
+
+
+def _default_out_dir(work_dir: Path, explicit_out: str | None) -> Path:
+    if explicit_out:
+        return Path(explicit_out).resolve()
+    if work_dir.name == ".manual-work":
+        return work_dir.parent
+    return work_dir / "out"
+
+
 # ---------------------------------------------------------------------------
 # 1. PLAN: First-Principles Area-Conservation Pagination Calculator
 # ---------------------------------------------------------------------------
@@ -44,21 +76,20 @@ def cmd_plan(args: argparse.Namespace) -> int:
     steps = args.steps
     is_complex = args.complex
 
-    # A4 printable vertical budget (297mm - 2*8.5mm margins = 280mm)
     a4_h = 280.0
     header_h = 31.0
     footer_h = 8.5
-    section_bars_h = 12.0  # BOM bar + Steps bar + gaps
+    section_bars_h = 12.0
 
     part_cols = 7 if parts <= 7 else 6
     part_rows = (parts + part_cols - 1) // part_cols if parts > 0 else 0
-    hw_cols = min(4, hw) if hw > 0 else 1  # Hard ceiling: <=4 cols so "Tool x1" never collides
+    hw_cols = min(4, hw) if hw > 0 else 1
     hw_rows = (hw + hw_cols - 1) // hw_cols if hw > 0 else 0
 
     bom_h = part_rows * 18.5 + hw_rows * 7.8 + 4.0
     rem_h_p1 = a4_h - header_h - bom_h - section_bars_h - footer_h
 
-    step_rows_single = (steps + 1) // 2  # 2-column grid
+    step_rows_single = (steps + 1) // 2
     cell_h_single = rem_h_p1 / max(1, step_rows_single)
     min_cell_h = 82.0 if is_complex else 70.0
 
@@ -83,13 +114,19 @@ def cmd_plan(args: argparse.Namespace) -> int:
         )
     else:
         rec = "a5-booklet"
-        raw_pages = 2 + (steps + 1) // 2  # cover + BOM + 2 steps/page
-        pages = max(4, ((raw_pages + 3) // 4) * 4)  # saddle-stitch multiple of 4
+        raw_pages = 2 + (steps + 1) // 2
+        pages = max(4, ((raw_pages + 3) // 4) * 4)
         layout_note = f"A5 Saddle-Stitch Booklet ({pages} pages, multiple of 4): 1-2 steps per page."
 
     result = {
         "inputs": {"parts": parts, "hw": hw, "steps": steps, "complex": is_complex},
-        "bom_grid": {"part_cols": part_cols, "part_rows": part_rows, "hw_cols": hw_cols, "hw_rows": hw_rows, "bom_height_mm": round(bom_h, 1)},
+        "bom_grid": {
+            "part_cols": part_cols,
+            "part_rows": part_rows,
+            "hw_cols": hw_cols,
+            "hw_rows": hw_rows,
+            "bom_height_mm": round(bom_h, 1),
+        },
         "a4_single_cell_height_mm": round(cell_h_single, 1),
         "legibility_floor_mm": min_cell_h,
         "recommended_format": rec,
@@ -103,43 +140,60 @@ def cmd_plan(args: argparse.Namespace) -> int:
 # ---------------------------------------------------------------------------
 # 2. PREP: Clean Line-Art to #FFFFFF + #111111 + Tight Crop
 # ---------------------------------------------------------------------------
-def cmd_prep(args: argparse.Namespace) -> int:
-    src = Path(args.input).resolve()
-    dst = Path(args.output).resolve()
-    dst.parent.mkdir(parents=True, exist_ok=True)
-
-    im = Image.open(src).convert("RGBA")
+def _clean_lineart_image(
+    im: Image.Image,
+    trim_watermark: float = 0.0,
+    white_cutoff: int = 232,
+    black_cutoff: int = 65,
+    pad: int = 12,
+    max_px: int = 1600,
+) -> Image.Image:
+    im = im.convert("RGBA")
     bg = Image.new("RGBA", im.size, (255, 255, 255, 255))
     im = Image.alpha_composite(bg, im).convert("L")
 
-    if args.trim_watermark > 0:
+    if trim_watermark > 0:
         w, h = im.size
-        im = im.crop((0, 0, w, int(h * (1.0 - args.trim_watermark))))
+        im = im.crop((0, 0, w, int(h * (1.0 - trim_watermark))))
 
     def lut(v: int) -> int:
-        if v >= args.white_cutoff:
+        if v >= white_cutoff:
             return 255
-        if v <= args.black_cutoff:
+        if v <= black_cutoff:
             return 17
-        t = (v - args.black_cutoff) / max(1, args.white_cutoff - args.black_cutoff)
+        t = (v - black_cutoff) / max(1, white_cutoff - black_cutoff)
         return int(17 + t * (255 - 17))
 
     im = im.point(lut)
     inv = ImageOps.invert(im)
     bbox = inv.getbbox()
     if bbox:
-        pad = args.pad
         x0 = max(0, bbox[0] - pad)
         y0 = max(0, bbox[1] - pad)
         x1 = min(im.width, bbox[2] + pad)
         y1 = min(im.height, bbox[3] + pad)
         im = im.crop((x0, y0, x1, y1))
 
-    if args.max_px and max(im.size) > args.max_px:
-        im.thumbnail((args.max_px, args.max_px), Image.Resampling.LANCZOS)
+    if max_px and max(im.size) > max_px:
+        im.thumbnail((max_px, max_px), Image.Resampling.LANCZOS)
 
-    im.convert("RGB").save(dst, "PNG", optimize=True)
-    print(f"PREPPED {dst} ({im.width}x{im.height}px)")
+    return im.convert("RGB")
+
+
+def cmd_prep(args: argparse.Namespace) -> int:
+    src = Path(args.input).resolve()
+    dst = Path(args.output).resolve()
+    dst.parent.mkdir(parents=True, exist_ok=True)
+    cleaned = _clean_lineart_image(
+        Image.open(src),
+        trim_watermark=args.trim_watermark,
+        white_cutoff=args.white_cutoff,
+        black_cutoff=args.black_cutoff,
+        pad=args.pad,
+        max_px=args.max_px,
+    )
+    cleaned.save(dst, "PNG", optimize=True)
+    print(f"PREPPED {dst} ({cleaned.width}x{cleaned.height}px)")
     return 0
 
 
@@ -175,6 +229,10 @@ def cmd_grid(args: argparse.Namespace) -> int:
     for p_str in args.inputs:
         p = Path(p_str).resolve()
         if p.is_dir():
+            if (p / ".manual-work" / "assets").is_dir():
+                p = p / ".manual-work" / "assets"
+            elif (p / "assets").is_dir():
+                p = p / "assets"
             targets.extend(sorted(p.glob("step-*.png")))
         elif p.exists():
             targets.append(p)
@@ -225,8 +283,31 @@ def _validate_marks_and_coverage(work_dir: Path, typ_file: Path) -> tuple[list[s
     warnings: list[str] = []
 
     typ_text = typ_file.read_text(encoding="utf-8")
-    # Extract BOM IDs declared in bom-grid parts/hardware
     bom_ids = set(re.findall(r'\(\s*id:\s*"([A-Za-z0-9]+)"\s*,\s*name:', typ_text))
+    usage_strs = re.findall(r'usage:\s*"([^"]+)"', typ_text)
+    high_qty_pairs: list[tuple[str, int]] = [
+        (bid, int(qty))
+        for bid, qty in re.findall(r'\(\s*id:\s*"([A-Za-z0-9]+)"[^)]*qty:\s*([0-9]+)', typ_text)
+    ]
+
+    # Also read content.json when manual.typ loads data from it
+    content_path = work_dir / "content.json"
+    if content_path.exists():
+        try:
+            cdata = json.loads(content_path.read_text(encoding="utf-8"))
+            for sec in ("parts", "hardware"):
+                for item in cdata.get(sec, []) or []:
+                    if isinstance(item, dict) and item.get("id"):
+                        bid = str(item["id"])
+                        bom_ids.add(bid)
+                        q = item.get("qty")
+                        if isinstance(q, int) or (isinstance(q, str) and q.isdigit()):
+                            high_qty_pairs.append((bid, int(q)))
+            for st in cdata.get("steps", []) or []:
+                if isinstance(st, dict) and st.get("usage"):
+                    usage_strs.append(str(st["usage"]))
+        except Exception as exc:
+            failures.append(f"content.json parse error: {exc}")
 
     marks_path = work_dir / "assets" / "marks.json"
     marks_data: dict[str, list[dict]] = {}
@@ -255,7 +336,6 @@ def _validate_marks_and_coverage(work_dir: Path, typ_file: Path) -> tuple[list[s
                 if mid and bom_ids and mid not in bom_ids:
                     failures.append(f"marks.json[{key}][{idx}] id '{mid}' not found in BOM")
 
-    # Collect inline marks from manual.typ as well
     inline_mark_ids = set(re.findall(r'\(\s*id:\s*"([A-Za-z0-9]+)"\s*,\s*x:', typ_text))
     json_mark_ids = {
         str(mk["id"])
@@ -266,11 +346,8 @@ def _validate_marks_and_coverage(work_dir: Path, typ_file: Path) -> tuple[list[s
     }
     all_marked_ids = inline_mark_ids | json_mark_ids
 
-    # Check BOM coverage across usage + marks
-    usage_strs = re.findall(r'usage:\s*"([^"]+)"', typ_text)
     usage_ids: set[str] = set()
     for u in usage_strs:
-        # Tokens like "A ×2 · 1 ×4 · H"
         for tok in re.findall(r'\b([A-Z]|[0-9]+)\b', u):
             if tok in bom_ids:
                 usage_ids.add(tok)
@@ -283,9 +360,10 @@ def _validate_marks_and_coverage(work_dir: Path, typ_file: Path) -> tuple[list[s
         if unmarked_usage:
             warnings.append(f"IDs listed in step usage but missing vector callout badge: {unmarked_usage}")
 
-    # Warn on high-qty items (>=6) where diffusion models often miscount
-    for bid, qty in re.findall(r'\(\s*id:\s*"([A-Za-z0-9]+)"[^)]*qty:\s*([0-9]+)', typ_text):
-        if int(qty) >= 6:
+    seen_high: set[str] = set()
+    for bid, qty in high_qty_pairs:
+        if qty >= 6 and bid not in seen_high:
+            seen_high.add(bid)
             warnings.append(f"High-count item '{bid}' (qty={qty}): visually verify exact drawn count in zoomed crops")
 
     return failures, warnings
@@ -335,27 +413,43 @@ def _inspect_pdf(pdf_path: Path, min_font_pt: float, expect_pages: int | None) -
 
 
 def cmd_build(args: argparse.Namespace) -> int:
-    typ_file = Path(args.typ_file).resolve()
-    work_dir = typ_file.parent
-    out_dir = Path(args.out).resolve() if args.out else (work_dir / "out")
-    out_dir.mkdir(parents=True, exist_ok=True)
+    work_dir, typ_file = _resolve_work_and_typ(args.typ_file)
+    if not typ_file.exists():
+        print(f"FAIL: manual.typ not found at {typ_file}", file=sys.stderr)
+        return 2
 
-    # 1. Validate marks.json + BOM/step coverage (FAIL vs WARN)
+    out_dir = _default_out_dir(work_dir, args.out)
+    out_dir.mkdir(parents=True, exist_ok=True)
+    qa_dir = work_dir / "qa"
+    qa_dir.mkdir(parents=True, exist_ok=True)
+
+    # 1. Validate marks.json + content.json + BOM/step coverage
     pre_fails, warnings = _validate_marks_and_coverage(work_dir, typ_file)
     if pre_fails:
         for e in pre_fails:
             print(f"FAIL: {e}", file=sys.stderr)
         return 2
 
-    # 2. Sync latest _lib/{tokens,layout,primitives}.typ
+    # 2. Sync latest _lib/{tokens,layout,primitives}.typ into work_dir/_lib
     dst_lib = work_dir / "_lib"
     dst_lib.mkdir(parents=True, exist_ok=True)
     for f in LIB_DIR.glob("*.typ"):
         shutil.copy2(f, dst_lib / f.name)
 
-    # 3. Compile with bundled Inter fonts
-    pdf_name = args.pdf_name or f"{typ_file.stem}.pdf"
+    # 3. Compile with bundled Inter fonts -> deliverable PDF directly in out_dir
+    pdf_name = args.pdf_name
+    if not pdf_name:
+        content_path = work_dir / "content.json"
+        if content_path.exists():
+            try:
+                cdata = json.loads(content_path.read_text(encoding="utf-8"))
+                pdf_name = cdata.get("pdf_name") or None
+            except Exception:
+                pass
+    if not pdf_name:
+        pdf_name = f"{typ_file.stem}.pdf"
     pdf_path = out_dir / pdf_name
+
     cmd = [
         "typst",
         "compile",
@@ -371,7 +465,7 @@ def cmd_build(args: argparse.Namespace) -> int:
         print(res.stderr or res.stdout, file=sys.stderr)
         return res.returncode
 
-    # 4. Render PNG previews + optional 100% zoomed crops
+    # 4. Render PNG previews in out_dir; keep 100% zoomed audit crops hidden in work_dir/qa/crops
     doc = pdfium.PdfDocument(str(pdf_path))
     scale = args.dpi / 72.0
     previews: list[str] = []
@@ -383,22 +477,25 @@ def cmd_build(args: argparse.Namespace) -> int:
         pil_img.save(p_out, "PNG")
         previews.append(pname)
         if args.crops:
-            crop_files.extend(_slice_crops(p_out, out_dir / "crops"))
+            crop_files.extend(_slice_crops(p_out, qa_dir / "crops"))
 
-    # 5. Inspect universal physical print invariants
+    # 5. Inspect universal physical print invariants; save report in work_dir/qa/build-report.json
     info = _inspect_pdf(pdf_path, args.min_font, args.expect_pages)
     all_failures = pre_fails + info["failures"]
     status = "PASS" if not all_failures else "FAIL"
     report = {
         "pdf": pdf_name,
+        "out_dir": str(out_dir),
         "previews": previews,
+        "crops_dir": str(qa_dir / "crops") if crop_files else None,
         "crops": crop_files,
         **info,
         "failures": all_failures,
         "warnings": warnings,
         "status": status,
     }
-    (out_dir / "build-report.json").write_text(
+    report_path = qa_dir / "build-report.json"
+    report_path.write_text(
         json.dumps(report, indent=2, ensure_ascii=False) + "\n", encoding="utf-8"
     )
     print(
@@ -411,23 +508,23 @@ def cmd_build(args: argparse.Namespace) -> int:
 
 
 # ---------------------------------------------------------------------------
-# 6. EDIT: Zero-Dependency Local Browser Drag-and-Drop Marks Editor
+# 6. EDIT: Zero-Dependency Local Browser Last-10% Visual & Text Editor
 # ---------------------------------------------------------------------------
 EDITOR_HTML = r"""<!doctype html>
-<html lang="en">
+<html lang="zh-CN">
 <head>
 <meta charset="utf-8" />
-<title>ManualDesign · Marks Visual Editor</title>
+<title>说明书最后 10% 微调台</title>
 <style>
-  * { box-sizing: border-box; font-family: -apple-system, BlinkMacSystemFont, "Inter", sans-serif; }
+  * { box-sizing: border-box; font-family: -apple-system, BlinkMacSystemFont, "Inter", "PingFang SC", sans-serif; }
   body { margin: 0; background: #f4f4f2; color: #111; display: flex; flex-direction: column; height: 100vh; }
-  header { background: #111; color: #fff; padding: 10px 16px; display: flex; align-items: center; gap: 12px; }
-  header h1 { font-size: 14px; margin: 0; letter-spacing: 0.04em; }
+  header { background: #111; color: #fff; padding: 10px 16px; display: flex; align-items: center; gap: 10px; }
+  header h1 { font-size: 14px; margin: 0; letter-spacing: 0.02em; }
   header .spacer { flex: 1; }
   button { background: #fff; color: #111; border: 1px solid #ccc; border-radius: 6px; padding: 6px 12px; font-size: 12px; font-weight: 600; cursor: pointer; }
-  button.primary { background: #111; color: #fff; border-color: #fff; }
-  button:hover { opacity: 0.88; }
-  main { flex: 1; display: grid; grid-template-columns: 200px 1fr 290px; overflow: hidden; }
+  button.primary { background: #16a34a; color: #fff; border-color: #16a34a; }
+  button:hover { opacity: 0.9; }
+  main { flex: 1; display: grid; grid-template-columns: 185px 1fr 340px; overflow: hidden; }
   aside.steps { background: #fff; border-right: 1px solid #ddd; overflow-y: auto; padding: 10px; }
   .step-btn { display: block; width: 100%; text-align: left; padding: 8px 10px; margin-bottom: 6px; border: 1px solid #e2e2e2; border-radius: 6px; background: #fafafa; cursor: pointer; font-size: 12px; }
   .step-btn.active { background: #111; color: #fff; border-color: #111; }
@@ -435,21 +532,32 @@ EDITOR_HTML = r"""<!doctype html>
   .stage { position: relative; background: #fff; box-shadow: 0 4px 20px rgba(0,0,0,0.08); user-select: none; }
   .stage img { display: block; max-height: 76vh; max-width: 100%; pointer-events: none; }
   .stage svg { position: absolute; inset: 0; width: 100%; height: 100%; overflow: visible; }
-  aside.panel { background: #fff; border-left: 1px solid #ddd; padding: 12px; overflow-y: auto; font-size: 12px; }
+  aside.panel { background: #fff; border-left: 1px solid #ddd; display: flex; flex-direction: column; overflow: hidden; font-size: 12px; }
+  .tabs { display: flex; border-bottom: 1px solid #ddd; background: #f8f8f7; }
+  .tab { flex: 1; text-align: center; padding: 9px 6px; font-size: 12px; font-weight: 600; cursor: pointer; border-bottom: 2px solid transparent; color: #555; }
+  .tab.active { color: #111; border-bottom-color: #111; background: #fff; }
+  .tab-body { flex: 1; overflow-y: auto; padding: 12px; }
   .mark-row { display: grid; grid-template-columns: 44px 1fr 28px; gap: 6px; align-items: center; padding: 5px 0; border-bottom: 1px solid #eee; }
-  .mark-row input { width: 100%; padding: 4px 6px; border: 1px solid #ccc; border-radius: 4px; font-size: 12px; }
-  .status { font-size: 12px; color: #b5f5b5; max-width: 420px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-  .hint { color: #666; font-size: 11px; line-height: 1.5; margin-bottom: 10px; }
+  input, textarea { width: 100%; padding: 5px 7px; border: 1px solid #ccc; border-radius: 4px; font-size: 12px; font-family: inherit; }
+  textarea { resize: vertical; min-height: 54px; }
+  .field { margin-bottom: 9px; }
+  .field label { display: block; font-size: 11px; font-weight: 600; color: #555; margin-bottom: 3px; }
+  .bom-row { display: grid; grid-template-columns: 36px 1fr 48px; gap: 5px; margin-bottom: 5px; align-items: center; }
+  .sec-title { font-size: 11px; font-weight: 700; color: #111; text-transform: uppercase; margin: 12px 0 6px; padding-bottom: 3px; border-bottom: 1px solid #eee; }
+  .status { font-size: 12px; color: #bbf7d0; max-width: 420px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .hint { color: #666; font-size: 11px; line-height: 1.5; margin-bottom: 10px; background: #f8f8f6; padding: 8px; border-radius: 6px; }
+  .drop-zone { border: 2px dashed #bbb; border-radius: 8px; padding: 20px 12px; text-align: center; color: #555; cursor: pointer; margin-bottom: 12px; background: #fafafa; }
+  .drop-zone.drag { border-color: #111; background: #eef2ff; }
 </style>
 </head>
 <body>
 <header>
-  <h1>MANUALDESIGN · LAST-10% MARKS EDITOR</h1>
-  <span id="status" class="status">Ready</span>
+  <h1>说明书最后 10% 微调台</h1>
+  <span id="status" class="status">就绪</span>
   <span class="spacer"></span>
-  <button onclick="undo()">Undo</button>
-  <button onclick="addMark()">+ Add Badge</button>
-  <button class="primary" onclick="saveAndBuild()">Save &amp; Rebuild PDF</button>
+  <button onclick="undo()">撤销</button>
+  <button onclick="addMark()">+ 新增标号</button>
+  <button class="primary" onclick="saveAndBuild()">保存并重新生成 PDF</button>
 </header>
 <main>
   <aside class="steps" id="stepList"></aside>
@@ -460,32 +568,48 @@ EDITOR_HTML = r"""<!doctype html>
     </div>
   </div>
   <aside class="panel">
-    <div class="hint">Drag any <b>badge circle</b> to move label (x, y). Drag the <b>black dot</b> to aim the leader line (to). Changes save directly to <code>assets/marks.json</code>.</div>
-    <div id="markList"></div>
+    <div class="tabs">
+      <div class="tab active" data-tab="marks" onclick="switchTab('marks')">标号拖拽</div>
+      <div class="tab" data-tab="text" onclick="switchTab('text')">文字与数量</div>
+      <div class="tab" data-tab="image" onclick="switchTab('image')">单步换图</div>
+    </div>
+    <div class="tab-body" id="tabBody"></div>
   </aside>
 </main>
 <script>
-let state = { steps: [], marks: {}, cur: null, history: [] };
+let state = { steps: [], marks: {}, content: null, has_content: false, cur: null, tab: 'marks', history: [] };
 
 async function init() {
   const res = await fetch('/api/state');
   const data = await res.json();
   state.steps = data.steps;
-  state.marks = data.marks;
+  state.marks = data.marks || {};
+  state.content = data.content || null;
+  state.has_content = !!data.has_content;
   state.cur = state.steps[0] || null;
   renderSteps();
-  selectStep(state.cur);
+  if (state.cur) selectStep(state.cur);
+  else renderTab();
 }
 
 function pushHistory() {
-  state.history.push(JSON.stringify(state.marks));
+  state.history.push(JSON.stringify({ marks: state.marks, content: state.content }));
   if (state.history.length > 40) state.history.shift();
 }
+
 function undo() {
   if (!state.history.length) return;
-  state.marks = JSON.parse(state.history.pop());
+  const prev = JSON.parse(state.history.pop());
+  state.marks = prev.marks;
+  state.content = prev.content;
   renderOverlay();
-  renderPanel();
+  renderTab();
+}
+
+function switchTab(t) {
+  state.tab = t;
+  document.querySelectorAll('.tab').forEach(el => el.classList.toggle('active', el.dataset.tab === t));
+  renderTab();
 }
 
 function renderSteps() {
@@ -495,7 +619,7 @@ function renderSteps() {
     const b = document.createElement('button');
     b.className = 'step-btn' + (s === state.cur ? ' active' : '');
     const cnt = (state.marks[s] || []).length;
-    b.textContent = `${s}  (${cnt} marks)`;
+    b.textContent = `${s}  (${cnt} 个标号)`;
     b.onclick = () => selectStep(s);
     el.appendChild(b);
   });
@@ -505,30 +629,40 @@ function selectStep(key) {
   state.cur = key;
   renderSteps();
   const img = document.getElementById('stepImg');
-  img.onload = () => { renderOverlay(); renderPanel(); };
+  img.onload = () => { renderOverlay(); renderTab(); };
   img.src = `/assets/${key}.png?t=${Date.now()}`;
 }
 
 function curList() {
+  if (!state.cur) return [];
   if (!state.marks[state.cur]) state.marks[state.cur] = [];
   return state.marks[state.cur];
 }
 
 function addMark() {
+  if (!state.cur) return;
   pushHistory();
   curList().push({ id: 'A', x: 0.15, y: 0.15, to: [0.30, 0.30] });
-  renderOverlay(); renderPanel(); renderSteps();
+  switchTab('marks');
+  renderOverlay(); renderSteps();
 }
 
 function delMark(idx) {
   pushHistory();
   curList().splice(idx, 1);
-  renderOverlay(); renderPanel(); renderSteps();
+  renderOverlay(); renderTab(); renderSteps();
 }
 
-function renderPanel() {
-  const el = document.getElementById('markList');
+function renderTab() {
+  const el = document.getElementById('tabBody');
   el.innerHTML = '';
+  if (state.tab === 'marks') renderMarksTab(el);
+  else if (state.tab === 'text') renderTextTab(el);
+  else renderImageTab(el);
+}
+
+function renderMarksTab(el) {
+  el.innerHTML = `<div class="hint">拖动<b>白色圆圈</b>移动标号位置，拖动<b>红色圆点</b>调整引线指向。改完点右上角“保存并重新生成 PDF”。</div>`;
   curList().forEach((mk, i) => {
     const row = document.createElement('div');
     row.className = 'mark-row';
@@ -546,15 +680,116 @@ function renderPanel() {
   });
 }
 
+function renderTextTab(el) {
+  if (!state.has_content || !state.content) {
+    el.innerHTML = `<div class="hint">这份旧版说明书未使用 <code>content.json</code> 分离文字数据。你仍可拖拽标号或替换步骤图；新建的说明书将自动支持在此直接修改标题、零件数量和步骤文案。</div>`;
+    return;
+  }
+  const c = state.content;
+  const addField = (label, val, onChange, multiline=false) => {
+    const d = document.createElement('div');
+    d.className = 'field';
+    d.innerHTML = `<label>${label}</label>`;
+    const inp = document.createElement(multiline ? 'textarea' : 'input');
+    inp.value = val || '';
+    inp.onchange = () => { pushHistory(); onChange(inp.value); };
+    d.appendChild(inp);
+    el.appendChild(d);
+  };
+
+  el.insertAdjacentHTML('beforeend', `<div class="sec-title">页眉与页脚</div>`);
+  addField('产品标题', c.title, v => c.title = v);
+  addField('副标题 / 型号', c.subtitle, v => c.subtitle = v);
+  addField('页脚说明', c.footer, v => c.footer = v);
+
+  if (Array.isArray(c.parts) && c.parts.length) {
+    el.insertAdjacentHTML('beforeend', `<div class="sec-title">主件清单 (编号 / 名称 / 数量)</div>`);
+    c.parts.forEach(p => {
+      const row = document.createElement('div');
+      row.className = 'bom-row';
+      const idI = document.createElement('input'); idI.value = p.id || ''; idI.onchange = () => { pushHistory(); p.id = idI.value.trim(); };
+      const nmI = document.createElement('input'); nmI.value = p.name || ''; nmI.onchange = () => { pushHistory(); p.name = nmI.value; };
+      const qtI = document.createElement('input'); qtI.type = 'number'; qtI.value = p.qty ?? 1; qtI.onchange = () => { pushHistory(); p.qty = Number(qtI.value); };
+      row.append(idI, nmI, qtI);
+      el.appendChild(row);
+    });
+  }
+
+  if (Array.isArray(c.hardware) && c.hardware.length) {
+    el.insertAdjacentHTML('beforeend', `<div class="sec-title">五金清单 (编号 / 名称 / 数量)</div>`);
+    c.hardware.forEach(h => {
+      const row = document.createElement('div');
+      row.className = 'bom-row';
+      const idI = document.createElement('input'); idI.value = h.id || ''; idI.onchange = () => { pushHistory(); h.id = idI.value.trim(); };
+      const nmI = document.createElement('input'); nmI.value = h.name || ''; nmI.onchange = () => { pushHistory(); h.name = nmI.value; };
+      const qtI = document.createElement('input'); qtI.type = 'number'; qtI.value = h.qty ?? 1; qtI.onchange = () => { pushHistory(); h.qty = Number(qtI.value); };
+      row.append(idI, nmI, qtI);
+      el.appendChild(row);
+    });
+  }
+
+  if (Array.isArray(c.steps) && c.steps.length) {
+    const idx = Math.max(0, state.steps.indexOf(state.cur));
+    const st = c.steps[idx];
+    if (st) {
+      el.insertAdjacentHTML('beforeend', `<div class="sec-title">当前步骤文案 (${state.cur})</div>`);
+      addField('步骤标题', st.title, v => st.title = v);
+      addField('本步用件 (usage)', st.usage, v => st.usage = v);
+      addField('操作说明 (每行一条)', Array.isArray(st.bullets) ? st.bullets.join('\n') : (st.body || ''), v => {
+        if (Array.isArray(st.bullets)) st.bullets = v.split('\n').map(s => s.trim()).filter(Boolean);
+        else st.body = v;
+      }, true);
+      if ('tip' in st || 'warn' in st) {
+        addField('提示 / 警示', st.tip || st.warn || '', v => { if ('warn' in st) st.warn = v; else st.tip = v; });
+      }
+    }
+  }
+}
+
+function renderImageTab(el) {
+  if (!state.cur) return;
+  el.innerHTML = `
+    <div class="hint">只需要换 <b>${state.cur}.png</b> 这一张图时，直接把新图拖进下面虚线框（自动洗白底 + 裁边），点“保存并重新生成 PDF”即可，其余步骤和文字全部保留。</div>
+    <div class="drop-zone" id="dropZone">点击选择或拖入新图片替换 <b>${state.cur}.png</b><input type="file" id="fileInput" accept="image/*" style="display:none" /></div>
+    <div class="field">
+      <label>如需让 AI 只重画这一步，可复制这句话发给 AI：</label>
+      <textarea readonly>只重画 ${state.cur}.png 这一张图，保持其余步骤和版式完全不变，具体修改要求：</textarea>
+    </div>`;
+  const dz = el.querySelector('#dropZone');
+  const fi = el.querySelector('#fileInput');
+  dz.onclick = () => fi.click();
+  dz.ondragover = (e) => { e.preventDefault(); dz.classList.add('drag'); };
+  dz.ondragleave = () => dz.classList.remove('drag');
+  dz.ondrop = (e) => { e.preventDefault(); dz.classList.remove('drag'); if (e.dataTransfer.files[0]) uploadStepImg(e.dataTransfer.files[0]); };
+  fi.onchange = () => { if (fi.files[0]) uploadStepImg(fi.files[0]); };
+}
+
+async function uploadStepImg(file) {
+  const st = document.getElementById('status');
+  st.textContent = `正在清洗并替换 ${state.cur}.png ...`;
+  const res = await fetch(`/api/upload-image?step=${encodeURIComponent(state.cur)}`, {
+    method: 'POST',
+    body: file,
+  });
+  const out = await res.json();
+  if (out.ok) {
+    st.textContent = `已替换 ${state.cur}.png (${out.width}x${out.height})，请点右上角重新生成 PDF`;
+    selectStep(state.cur);
+  } else {
+    st.textContent = `替换失败: ${out.message}`;
+  }
+}
+
 function renderOverlay() {
   const svg = document.getElementById('overlay');
   const img = document.getElementById('stepImg');
   const w = img.clientWidth, h = img.clientHeight;
+  if (!w || !h) return;
   svg.setAttribute('viewBox', `0 0 ${w} ${h}`);
   svg.innerHTML = '';
   const ns = 'http://www.w3.org/2000/svg';
 
-  curList().forEach((mk, idx) => {
+  curList().forEach((mk) => {
     const x = mk.x * w, y = mk.y * h;
     if (mk.to) {
       const tx = mk.to[0] * w, ty = mk.to[1] * h;
@@ -597,7 +832,8 @@ function makeDrag(el, onMove) {
       const nx = Math.max(0.01, Math.min(0.99, (ev.clientX - rect.left) / rect.width));
       const ny = Math.max(0.01, Math.min(0.99, (ev.clientY - rect.top) / rect.height));
       onMove(Number(nx.toFixed(3)), Number(ny.toFixed(3)));
-      renderOverlay(); renderPanel();
+      renderOverlay();
+      if (state.tab === 'marks') renderTab();
     };
     const up = () => { window.removeEventListener('mousemove', move); window.removeEventListener('mouseup', up); };
     window.addEventListener('mousemove', move);
@@ -607,14 +843,14 @@ function makeDrag(el, onMove) {
 
 async function saveAndBuild() {
   const st = document.getElementById('status');
-  st.textContent = 'Saving marks.json & compiling Typst...';
+  st.textContent = '正在保存并重新生成 PDF ...';
   const res = await fetch('/api/save', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ marks: state.marks }),
+    body: JSON.stringify({ marks: state.marks, content: state.has_content ? state.content : null }),
   });
   const out = await res.json();
-  st.textContent = out.ok ? `OK: ${out.message}` : `ERR: ${out.message}`;
+  st.textContent = out.ok ? `完成: ${out.message}` : `出错: ${out.message}`;
 }
 
 window.addEventListener('resize', renderOverlay);
@@ -626,11 +862,11 @@ init();
 
 
 def cmd_edit(args: argparse.Namespace) -> int:
-    work_dir = Path(args.work_dir).resolve()
+    work_dir, typ_file = _resolve_work_and_typ(args.work_dir)
     assets_dir = work_dir / "assets"
     marks_path = assets_dir / "marks.json"
-    typ_file = work_dir / "manual.typ"
-    out_dir = Path(args.out).resolve() if args.out else (work_dir / "out")
+    content_path = work_dir / "content.json"
+    out_dir = _default_out_dir(work_dir, args.out)
 
     if not marks_path.exists():
         assets_dir.mkdir(parents=True, exist_ok=True)
@@ -660,7 +896,16 @@ def cmd_edit(args: argparse.Namespace) -> int:
             if parsed.path == "/api/state":
                 steps = sorted(p.stem for p in assets_dir.glob("step-*.png"))
                 marks = json.loads(marks_path.read_text(encoding="utf-8"))
-                self._send_json({"steps": steps, "marks": marks})
+                content = None
+                if content_path.exists():
+                    content = json.loads(content_path.read_text(encoding="utf-8"))
+                self._send_json({
+                    "steps": steps,
+                    "marks": marks,
+                    "content": content,
+                    "has_content": content is not None,
+                    "out_dir": str(out_dir),
+                })
                 return
             if parsed.path.startswith("/assets/"):
                 rel = parsed.path[len("/assets/") :]
@@ -675,13 +920,37 @@ def cmd_edit(args: argparse.Namespace) -> int:
             self.send_error(404)
 
         def do_POST(self):
-            if urlparse(self.path).path == "/api/save":
-                length = int(self.headers.get("Content-Length", "0"))
-                payload = json.loads(self.rfile.read(length).decode("utf-8"))
+            parsed = urlparse(self.path)
+            length = int(self.headers.get("Content-Length", "0"))
+            raw = self.rfile.read(length)
+
+            if parsed.path == "/api/upload-image":
+                qs = parse_qs(parsed.query)
+                step = (qs.get("step") or [""])[0]
+                if not re.fullmatch(r"[A-Za-z0-9_-]+", step):
+                    self._send_json({"ok": False, "message": "Invalid step name"}, 400)
+                    return
+                try:
+                    im = Image.open(io.BytesIO(raw))
+                    cleaned = _clean_lineart_image(im)
+                    dst = assets_dir / f"{step}.png"
+                    cleaned.save(dst, "PNG", optimize=True)
+                    self._send_json({"ok": True, "width": cleaned.width, "height": cleaned.height})
+                except Exception as exc:
+                    self._send_json({"ok": False, "message": str(exc)}, 400)
+                return
+
+            if parsed.path == "/api/save":
+                payload = json.loads(raw.decode("utf-8"))
                 marks_path.write_text(
                     json.dumps(payload.get("marks", {}), indent=2, ensure_ascii=False) + "\n",
                     encoding="utf-8",
                 )
+                if payload.get("content") is not None:
+                    content_path.write_text(
+                        json.dumps(payload["content"], indent=2, ensure_ascii=False) + "\n",
+                        encoding="utf-8",
+                    )
                 if typ_file.exists():
                     build_cmd = [
                         sys.executable,
@@ -691,16 +960,19 @@ def cmd_edit(args: argparse.Namespace) -> int:
                         "--out",
                         str(out_dir),
                     ]
+                    if args.pdf_name:
+                        build_cmd.extend(["--pdf-name", args.pdf_name])
                     r = subprocess.run(build_cmd, capture_output=True, text=True)
                     msg = (r.stdout or r.stderr).strip().splitlines()[-1] if (r.stdout or r.stderr) else "done"
                     self._send_json({"ok": r.returncode == 0, "message": msg})
                 else:
-                    self._send_json({"ok": True, "message": "Saved marks.json (no manual.typ found)"})
+                    self._send_json({"ok": True, "message": "已保存数据（未找到 manual.typ）"})
                 return
+
             self.send_error(404)
 
     url = f"http://127.0.0.1:{args.port}/"
-    print(f"ManualDesign Marks Editor running at {url} (Ctrl+C to stop)")
+    print(f"ManualDesign 微调台已启动: {url} (按 Ctrl+C 退出)")
     if not args.no_open:
         webbrowser.open(url)
     srv = ThreadingHTTPServer(("127.0.0.1", args.port), Handler)
@@ -744,18 +1016,19 @@ def main() -> int:
     p_crops.set_defaults(func=cmd_crops)
 
     p_build = sub.add_parser("build", help="Audit, compile Typst manual, and render PNG previews")
-    p_build.add_argument("typ_file")
-    p_build.add_argument("--out", default=None)
+    p_build.add_argument("typ_file", help="Path to manual.typ, .manual-work/, or product folder")
+    p_build.add_argument("--out", default=None, help="Deliverable folder (defaults to product root when using .manual-work)")
     p_build.add_argument("--pdf-name", default=None)
     p_build.add_argument("--dpi", type=int, default=180)
     p_build.add_argument("--min-font", type=float, default=7.5)
     p_build.add_argument("--expect-pages", type=int, default=None)
-    p_build.add_argument("--crops", action="store_true", help="Also emit 100% zoomed crops for Stage 5 review")
+    p_build.add_argument("--crops", action="store_true", help="Also emit 100% zoomed crops into .manual-work/qa/crops")
     p_build.set_defaults(func=cmd_build)
 
-    p_edit = sub.add_parser("edit", help="Launch local browser drag-and-drop marks editor")
-    p_edit.add_argument("work_dir")
+    p_edit = sub.add_parser("edit", help="Launch local browser visual & text editor")
+    p_edit.add_argument("work_dir", help="Product folder or .manual-work folder")
     p_edit.add_argument("--out", default=None)
+    p_edit.add_argument("--pdf-name", default=None)
     p_edit.add_argument("--port", type=int, default=8765)
     p_edit.add_argument("--no-open", action="store_true")
     p_edit.set_defaults(func=cmd_edit)
