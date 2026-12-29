@@ -276,9 +276,101 @@ def cmd_crops(args: argparse.Namespace) -> int:
 
 
 # ---------------------------------------------------------------------------
+# 4b. COMPARE: Side-by-Side Factory Ref vs AI Line-Art Contact Sheet
+# ---------------------------------------------------------------------------
+def _fit_into_box(im: Image.Image, box_w: int, box_h: int) -> Image.Image:
+    im = im.convert("RGB")
+    im.thumbnail((box_w - 20, box_h - 20), Image.Resampling.LANCZOS)
+    canvas = Image.new("RGB", (box_w, box_h), (255, 255, 255))
+    ox = (box_w - im.width) // 2
+    oy = (box_h - im.height) // 2
+    canvas.paste(im, (ox, oy))
+    return canvas
+
+
+def cmd_compare(args: argparse.Namespace) -> int:
+    rows: list[tuple[str, Path, Path]] = []
+    for raw_pair in args.pair:
+        parts = raw_pair.split("|")
+        if len(parts) != 3:
+            print(f"FAIL: --pair must be 'Label|orig_img|ai_img', got: {raw_pair}", file=sys.stderr)
+            return 2
+        label, orig_s, ai_s = parts[0].strip(), Path(parts[1]).resolve(), Path(parts[2]).resolve()
+        if not orig_s.exists() or not ai_s.exists():
+            print(f"FAIL: missing image in pair '{label}': orig={orig_s.exists()} ai={ai_s.exists()}", file=sys.stderr)
+            return 2
+        rows.append((label, orig_s, ai_s))
+
+    if not rows and args.orig_dir and args.ai_dir:
+        orig_dir = Path(args.orig_dir).resolve()
+        ai_dir = Path(args.ai_dir).resolve()
+        orig_map = {p.stem: p for p in sorted(orig_dir.iterdir()) if p.suffix.lower() in {".png", ".jpg", ".jpeg", ".webp"}}
+        for ai_p in sorted(ai_dir.glob("step-*.png")):
+            if ai_p.stem in orig_map:
+                rows.append((ai_p.stem, orig_map[ai_p.stem], ai_p))
+
+    if not rows:
+        print("FAIL: no image pairs provided (use --pair 'Step 1|orig|ai' or --orig-dir + --ai-dir)", file=sys.stderr)
+        return 2
+
+    col_w, row_h, label_h, header_h, pad = 720, 480, 32, 48, 12
+    total_w = col_w * 2 + pad * 3
+    total_h = header_h + len(rows) * (label_h + row_h + pad) + pad
+    sheet = Image.new("RGB", (total_w, total_h), (242, 242, 240))
+    draw = ImageDraw.Draw(sheet)
+
+    draw.rectangle([0, 0, total_w, header_h], fill=(20, 20, 20))
+    draw.text((pad + 10, 16), "LEFT: FACTORY REF (ORIGINAL PHOTO)", fill=(255, 255, 255))
+    draw.text((col_w + pad * 2 + 10, 16), "RIGHT: AI LINE-ART  |  CHECK PROPORTIONS, ORDER, PLUGS & HOLES", fill=(255, 220, 120))
+
+    y = header_h + pad
+    for label, orig_p, ai_p in rows:
+        draw.rectangle([pad, y, total_w - pad, y + label_h], fill=(228, 228, 224))
+        draw.text((pad + 10, y + 9), f"{label}   |   {orig_p.name}   vs   {ai_p.name}", fill=(17, 17, 17))
+        y += label_h
+        left_im = _fit_into_box(Image.open(orig_p), col_w, row_h)
+        right_im = _fit_into_box(Image.open(ai_p), col_w, row_h)
+        sheet.paste(left_im, (pad, y))
+        sheet.paste(right_im, (col_w + pad * 2, y))
+        draw.rectangle([pad, y, pad + col_w - 1, y + row_h - 1], outline=(200, 200, 200), width=1)
+        draw.rectangle([col_w + pad * 2, y, col_w * 2 + pad * 2 - 1, y + row_h - 1], outline=(200, 200, 200), width=1)
+        y += row_h + pad
+
+    out_path = Path(args.out).resolve()
+    out_path.parent.mkdir(parents=True, exist_ok=True)
+    sheet.save(out_path, "PNG", optimize=True)
+    print(f"COMPARE {out_path} ({len(rows)} pairs, {total_w}x{total_h}px)")
+    return 0
+
+
+# ---------------------------------------------------------------------------
 # 5. BUILD: Conservative FAIL / WARN Coverage + Physics Auditor + Typst Build
 # ---------------------------------------------------------------------------
-def _validate_marks_and_coverage(work_dir: Path, typ_file: Path) -> tuple[list[str], list[str]]:
+def _find_step_image(work_dir: Path, key: str) -> Path | None:
+    for cand in (
+        work_dir / "assets" / f"{key}.png",
+        work_dir / "assets" / "prep" / f"{key}.png",
+        work_dir / "assets" / f"{key}.jpg",
+    ):
+        if cand.exists():
+            return cand
+    return None
+
+
+def _dot_hits_ink(img_gray: Image.Image, tx: float, ty: float, ink_threshold: int = 210) -> bool:
+    """Return True if dark line-art ink exists near (tx, ty) normalized coordinates."""
+    w, h = img_gray.size
+    cx = int(round(tx * w))
+    cy = int(round(ty * h))
+    r = max(5, int(round(min(w, h) * 0.012)))
+    box = (max(0, cx - r), max(0, cy - r), min(w, cx + r + 1), min(h, cy + r + 1))
+    lo, _ = img_gray.crop(box).getextrema()
+    return lo < ink_threshold
+
+
+def _validate_marks_and_coverage(
+    work_dir: Path, typ_file: Path, check_ink: bool = True
+) -> tuple[list[str], list[str]]:
     failures: list[str] = []
     warnings: list[str] = []
 
@@ -317,6 +409,11 @@ def _validate_marks_and_coverage(work_dir: Path, typ_file: Path) -> tuple[list[s
             if not isinstance(items, list):
                 failures.append(f"marks.json[{key}] must be a list")
                 continue
+            step_img_gray: Image.Image | None = None
+            if check_ink:
+                img_path = _find_step_image(work_dir, key)
+                if img_path is not None:
+                    step_img_gray = Image.open(img_path).convert("L")
             for idx, mk in enumerate(items):
                 if not isinstance(mk, dict):
                     failures.append(f"marks.json[{key}][{idx}] must be an object")
@@ -335,6 +432,15 @@ def _validate_marks_and_coverage(work_dir: Path, typ_file: Path) -> tuple[list[s
                 mid = str(mk.get("id", ""))
                 if mid and bom_ids and mid not in bom_ids:
                     failures.append(f"marks.json[{key}][{idx}] id '{mid}' not found in BOM")
+                if check_ink and step_img_gray is not None and isinstance(mk.get("to"), list) and len(mk["to"]) == 2:
+                    tx, ty = float(mk["to"][0]), float(mk["to"][1])
+                    if not (0.0 <= tx <= 1.0 and 0.0 <= ty <= 1.0):
+                        failures.append(f"marks.json[{key}][{idx}] 'to' out of [0,1] range: ({tx}, {ty})")
+                    elif not _dot_hits_ink(step_img_gray, tx, ty):
+                        failures.append(
+                            f"marks.json[{key}][{idx}] id '{mid}' leader dot ({tx:.2f}, {ty:.2f}) "
+                            f"lands on blank white space — re-read grid after prep or drag in press.py edit"
+                        )
 
     inline_mark_ids = set(re.findall(r'\(\s*id:\s*"([A-Za-z0-9]+)"\s*,\s*x:', typ_text))
     json_mark_ids = {
@@ -423,8 +529,10 @@ def cmd_build(args: argparse.Namespace) -> int:
     qa_dir = work_dir / "qa"
     qa_dir.mkdir(parents=True, exist_ok=True)
 
-    # 1. Validate marks.json + content.json + BOM/step coverage
-    pre_fails, warnings = _validate_marks_and_coverage(work_dir, typ_file)
+    # 1. Validate marks.json + content.json + BOM/step coverage + leader-dot ink hit
+    pre_fails, warnings = _validate_marks_and_coverage(
+        work_dir, typ_file, check_ink=not getattr(args, "skip_ink_check", False)
+    )
     if pre_fails:
         for e in pre_fails:
             print(f"FAIL: {e}", file=sys.stderr)
@@ -1015,6 +1123,13 @@ def main() -> int:
     p_crops.add_argument("--out", required=True)
     p_crops.set_defaults(func=cmd_crops)
 
+    p_cmp = sub.add_parser("compare", help="Build side-by-side Factory Ref vs AI Line-Art comparison sheet")
+    p_cmp.add_argument("--pair", action="append", default=[], help="Format: 'Label|orig_img|ai_img' (repeatable)")
+    p_cmp.add_argument("--orig-dir", default=None, help="Optional folder of orig step-*.png/jpg")
+    p_cmp.add_argument("--ai-dir", default=None, help="Optional folder of AI step-*.png")
+    p_cmp.add_argument("--out", required=True, help="Output PNG path (e.g. .manual-work/qa/compare-sheet.png)")
+    p_cmp.set_defaults(func=cmd_compare)
+
     p_build = sub.add_parser("build", help="Audit, compile Typst manual, and render PNG previews")
     p_build.add_argument("typ_file", help="Path to manual.typ, .manual-work/, or product folder")
     p_build.add_argument("--out", default=None, help="Deliverable folder (defaults to product root when using .manual-work)")
@@ -1023,6 +1138,7 @@ def main() -> int:
     p_build.add_argument("--min-font", type=float, default=7.5)
     p_build.add_argument("--expect-pages", type=int, default=None)
     p_build.add_argument("--crops", action="store_true", help="Also emit 100% zoomed crops into .manual-work/qa/crops")
+    p_build.add_argument("--skip-ink-check", action="store_true", help="Bypass leader-dot blank-space check for drafts")
     p_build.set_defaults(func=cmd_build)
 
     p_edit = sub.add_parser("edit", help="Launch local browser visual & text editor")
