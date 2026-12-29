@@ -13,20 +13,23 @@ Clean Workspace Convention:
   contains ONLY the final `<SKU>.pdf` and `preview*.png`.
 
 Subcommands:
-  1. plan   — Area-conservation pagination calculator (A4 Single / A4 Duplex / A5 Booklet).
-  2. prep   — Clean line-art to pure #FFFFFF background + crisp #111111 ink + tight crop.
-  3. grid   — Overlay 0.1–0.9 coordinate grid on step images (for exact marks.json readout).
-  4. build  — Validate marks & BOM coverage (FAIL/WARN), sync _lib/, compile Typst,
-              render PNG previews (deliverable dir) + optional 100% crops (in .manual-work/qa/).
-  5. crops  — Slice rendered preview PNGs into 100% zoomed bands for adversarial review.
-  6. edit   — Zero-dependency local browser editor (marks drag + text/BOM edit + step image swap)
-              with 1-click Save & Rebuild PDF.
+  1. plan    — Area-conservation pagination calculator (A4 Single / A4 Duplex / A5 Booklet).
+  2. prep    — Clean line-art to pure #FFFFFF background + crisp #111111 ink + tight crop.
+  3. compare — Side-by-side Factory Ref vs AI Line-Art contact sheet before layout.
+  4. grid    — Overlay 0.1–0.9 coordinate grid on step images (for exact marks.json readout).
+  5. build   — Hard-gate audit (pure-white bg, dot-on-ink, badge collision/clipping,
+               compare-sheet existence, BOM coverage), sync _lib/, compile Typst,
+               render PNG previews (deliverable dir) + optional 100% crops (in .manual-work/qa/).
+  6. crops   — Slice rendered preview PNGs into 100% zoomed bands for adversarial review.
+  7. edit    — Zero-dependency local browser editor (marks drag + text/BOM edit + step image swap)
+               with 1-click Save & Rebuild PDF.
 """
 from __future__ import annotations
 
 import argparse
 import io
 import json
+import math
 import mimetypes
 import re
 import shutil
@@ -368,11 +371,55 @@ def _dot_hits_ink(img_gray: Image.Image, tx: float, ty: float, ink_threshold: in
     return lo < ink_threshold
 
 
+def _check_white_background(img_gray: Image.Image, white_floor: int = 248) -> tuple[bool, list[int]]:
+    """Check 4 corner patches; fail if >=2 corners have median below pure white."""
+    w, h = img_gray.size
+    ps = max(4, min(12, w // 20, h // 20))
+    boxes = [
+        (0, 0, ps, ps),
+        (max(0, w - ps), 0, w, ps),
+        (0, max(0, h - ps), ps, h),
+        (max(0, w - ps), max(0, h - ps), w, h),
+    ]
+    medians: list[int] = []
+    for b in boxes:
+        pixels = sorted(img_gray.crop(b).getdata())
+        medians.append(int(pixels[len(pixels) // 2]) if pixels else 255)
+    non_white = sum(1 for m in medians if m < white_floor)
+    return non_white < 2, medians
+
+
 def _validate_marks_and_coverage(
-    work_dir: Path, typ_file: Path, check_ink: bool = True
+    work_dir: Path, typ_file: Path, check_ink: bool = True, draft: bool = False
 ) -> tuple[list[str], list[str]]:
     failures: list[str] = []
     warnings: list[str] = []
+
+    # Hard lock 1: compare-sheet.png must exist before final build (unless --draft)
+    qa_dir = work_dir / "qa"
+    has_compare = qa_dir.is_dir() and any(qa_dir.glob("compare*.png"))
+    if not has_compare:
+        msg = (
+            f"missing side-by-side comparison sheet in {qa_dir} (expected compare-sheet.png) — "
+            f"run 'press.py compare' and verify before final build (or pass --draft for preview only)"
+        )
+        if draft:
+            warnings.append(msg)
+        else:
+            failures.append(msg)
+
+    # Hard lock 2: all step-*.png assets must have pure-white (#FFFFFF) corner backgrounds
+    checked_bg: set[Path] = set()
+    assets_dir = work_dir / "assets"
+    if assets_dir.is_dir():
+        for img_p in sorted(assets_dir.glob("step-*.png")):
+            checked_bg.add(img_p.resolve())
+            ok_bg, medians = _check_white_background(Image.open(img_p).convert("L"))
+            if not ok_bg:
+                failures.append(
+                    f"step image '{img_p.name}' background is not pure white "
+                    f"(corner medians={medians}) — run 'press.py prep' first"
+                )
 
     typ_text = typ_file.read_text(encoding="utf-8")
     bom_ids = set(re.findall(r'\(\s*id:\s*"([A-Za-z0-9]+)"\s*,\s*name:', typ_text))
@@ -410,10 +457,18 @@ def _validate_marks_and_coverage(
                 failures.append(f"marks.json[{key}] must be a list")
                 continue
             step_img_gray: Image.Image | None = None
-            if check_ink:
-                img_path = _find_step_image(work_dir, key)
-                if img_path is not None:
-                    step_img_gray = Image.open(img_path).convert("L")
+            img_path = _find_step_image(work_dir, key)
+            if img_path is not None:
+                step_img_gray = Image.open(img_path).convert("L")
+                if img_path.resolve() not in checked_bg:
+                    checked_bg.add(img_path.resolve())
+                    ok_bg, medians = _check_white_background(step_img_gray)
+                    if not ok_bg:
+                        failures.append(
+                            f"step image '{img_path.name}' background is not pure white "
+                            f"(corner medians={medians}) — run 'press.py prep' first"
+                        )
+            badge_coords: list[tuple[str, float, float]] = []
             for idx, mk in enumerate(items):
                 if not isinstance(mk, dict):
                     failures.append(f"marks.json[{key}][{idx}] must be an object")
@@ -425,13 +480,19 @@ def _validate_marks_and_coverage(
                     failures.append(f"marks.json[{key}][{idx}] missing x/y")
                     continue
                 x, y = float(mk["x"]), float(mk["y"])
+                mid = str(mk.get("id", mk.get("caption", "")))
                 if not (0.0 <= x <= 1.0 and 0.0 <= y <= 1.0):
                     failures.append(f"marks.json[{key}][{idx}] out of [0,1] range: ({x}, {y})")
+                elif x < 0.025 or x > 0.975 or y < 0.025 or y > 0.975:
+                    failures.append(
+                        f"marks.json[{key}][{idx}] id '{mid}' clipped at edge ({x:.2f}, {y:.2f}) — "
+                        f"move inside [0.04, 0.96]"
+                    )
                 elif x < 0.04 or x > 0.96 or y < 0.04 or y > 0.96:
                     warnings.append(f"marks.json[{key}][{idx}] near edge ({x:.2f}, {y:.2f}) — check clipping")
-                mid = str(mk.get("id", ""))
-                if mid and bom_ids and mid not in bom_ids:
-                    failures.append(f"marks.json[{key}][{idx}] id '{mid}' not found in BOM")
+                badge_coords.append((mid or f"#{idx}", x, y))
+                if mk.get("id") and bom_ids and str(mk["id"]) not in bom_ids:
+                    failures.append(f"marks.json[{key}][{idx}] id '{mk['id']}' not found in BOM")
                 if check_ink and step_img_gray is not None and isinstance(mk.get("to"), list) and len(mk["to"]) == 2:
                     tx, ty = float(mk["to"][0]), float(mk["to"][1])
                     if not (0.0 <= tx <= 1.0 and 0.0 <= ty <= 1.0):
@@ -440,6 +501,17 @@ def _validate_marks_and_coverage(
                         failures.append(
                             f"marks.json[{key}][{idx}] id '{mid}' leader dot ({tx:.2f}, {ty:.2f}) "
                             f"lands on blank white space — re-read grid after prep or drag in press.py edit"
+                        )
+            # Hard lock 3: pairwise badge collision check
+            for i in range(len(badge_coords)):
+                id_i, xi, yi = badge_coords[i]
+                for j in range(i + 1, len(badge_coords)):
+                    id_j, xj, yj = badge_coords[j]
+                    dist = math.hypot(xi - xj, yi - yj)
+                    if dist < 0.055:
+                        failures.append(
+                            f"marks.json[{key}] badges '{id_i}' ({xi:.2f},{yi:.2f}) and "
+                            f"'{id_j}' ({xj:.2f},{yj:.2f}) collide (dist={dist:.3f} < 0.055) — spread them apart"
                         )
 
     inline_mark_ids = set(re.findall(r'\(\s*id:\s*"([A-Za-z0-9]+)"\s*,\s*x:', typ_text))
@@ -529,9 +601,12 @@ def cmd_build(args: argparse.Namespace) -> int:
     qa_dir = work_dir / "qa"
     qa_dir.mkdir(parents=True, exist_ok=True)
 
-    # 1. Validate marks.json + content.json + BOM/step coverage + leader-dot ink hit
+    # 1. Validate marks.json + content.json + BOM/step coverage + hard locks (white bg, ink hit, collision, compare-sheet)
     pre_fails, warnings = _validate_marks_and_coverage(
-        work_dir, typ_file, check_ink=not getattr(args, "skip_ink_check", False)
+        work_dir,
+        typ_file,
+        check_ink=not getattr(args, "skip_ink_check", False),
+        draft=getattr(args, "draft", False),
     )
     if pre_fails:
         for e in pre_fails:
@@ -1070,6 +1145,9 @@ def cmd_edit(args: argparse.Namespace) -> int:
                     ]
                     if args.pdf_name:
                         build_cmd.extend(["--pdf-name", args.pdf_name])
+                    qa_dir = work_dir / "qa"
+                    if not (qa_dir.is_dir() and any(qa_dir.glob("compare*.png"))):
+                        build_cmd.append("--draft")
                     r = subprocess.run(build_cmd, capture_output=True, text=True)
                     msg = (r.stdout or r.stderr).strip().splitlines()[-1] if (r.stdout or r.stderr) else "done"
                     self._send_json({"ok": r.returncode == 0, "message": msg})
@@ -1118,7 +1196,7 @@ def main() -> int:
     p_grid.add_argument("--out", required=True)
     p_grid.set_defaults(func=cmd_grid)
 
-    p_crops = sub.add_parser("crops", help="Slice rendered preview PNGs into 100% zoomed bands")
+    p_crops = sub.add_parser("crops", help="Slice rendered preview PNGs into 100%% zoomed bands")
     p_crops.add_argument("inputs", nargs="+")
     p_crops.add_argument("--out", required=True)
     p_crops.set_defaults(func=cmd_crops)
@@ -1137,7 +1215,8 @@ def main() -> int:
     p_build.add_argument("--dpi", type=int, default=180)
     p_build.add_argument("--min-font", type=float, default=7.5)
     p_build.add_argument("--expect-pages", type=int, default=None)
-    p_build.add_argument("--crops", action="store_true", help="Also emit 100% zoomed crops into .manual-work/qa/crops")
+    p_build.add_argument("--crops", action="store_true", help="Also emit 100%% zoomed crops into .manual-work/qa/crops")
+    p_build.add_argument("--draft", action="store_true", help="Draft preview mode: warn instead of fail when compare-sheet.png is missing")
     p_build.add_argument("--skip-ink-check", action="store_true", help="Bypass leader-dot blank-space check for drafts")
     p_build.set_defaults(func=cmd_build)
 
